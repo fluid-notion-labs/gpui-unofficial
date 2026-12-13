@@ -7082,6 +7082,19 @@ impl Window {
         }
     }
 
+    /// Dispatch an accessibility action to this window.
+    ///
+    /// Runs registered action listeners for the target node, then falls back to
+    /// built-in handling (synthesised mouse events for `Click`, focus tracking
+    /// for `Focus`/`Blur`).  Intended for debug and test tooling that drives the
+    /// a11y tree directly (e.g. automated accessibility tests or a relay crate
+    /// that bridges an external a11y framework).  Production UI should respond
+    /// to real assistive-technology events instead.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn dispatch_a11y_action(&mut self, request: accesskit::ActionRequest, cx: &mut App) {
+        self.handle_a11y_action(request, cx)
+    }
+
     /// Toggles the inspector mode on this window.
     #[cfg(debug_assertions)]
     pub fn toggle_inspector(&mut self, cx: &mut App) {
