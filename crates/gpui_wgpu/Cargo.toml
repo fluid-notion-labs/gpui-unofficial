@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "gpui-wgpu-gpui-unofficial"
-version = "1.20.0-pre"
+version = "1.33.1"
 build = false
 autolib = false
 autobins = false
@@ -44,7 +44,7 @@ version = "1.0.86"
 version = "1"
 
 [dependencies.collections]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "collections-gpui-unofficial"
 
 [dependencies.cosmic-text]
@@ -59,12 +59,12 @@ optional = true
 package = "zed-font-kit"
 
 [dependencies.gpui]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "gpui-unofficial"
 features = ["wgpu"]
 
 [dependencies.gpui_util]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "gpui-util-gpui-unofficial"
 
 [dependencies.itertools]

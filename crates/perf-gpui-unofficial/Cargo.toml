@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "perf-gpui-unofficial"
-version = "1.20.0-pre"
+version = "1.33.1"
 build = false
 autolib = false
 autobins = false
@@ -33,7 +33,7 @@ name = "perf-gpui-unofficial"
 path = "src/main.rs"
 
 [dependencies.collections]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "collections-gpui-unofficial"
 
 [dependencies.serde]

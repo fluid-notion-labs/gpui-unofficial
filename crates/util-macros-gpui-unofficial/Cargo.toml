@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "util-macros-gpui-unofficial"
-version = "1.20.0-pre"
+version = "1.33.1"
 build = false
 autolib = false
 autobins = false
@@ -34,7 +34,7 @@ doctest = false
 proc-macro = true
 
 [dependencies.perf]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "perf-gpui-unofficial"
 
 [dependencies.quote]

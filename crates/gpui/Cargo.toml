@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "gpui-unofficial"
-version = "1.20.0-pre"
+version = "1.33.1"
 authors = ["Nathan Sobo <nathan@zed.dev>"]
 build = "build.rs"
 autolib = false
@@ -280,7 +280,7 @@ version = "0.4"
 features = ["serde"]
 
 [dependencies.collections]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "collections-gpui-unofficial"
 
 [dependencies.criterion]
@@ -316,15 +316,15 @@ version = "0.3.32"
 version = "7.7.1"
 
 [dependencies.gpui_macros]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "gpui-macros-gpui-unofficial"
 
 [dependencies.gpui_shared_string]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "gpui-shared-string-gpui-unofficial"
 
 [dependencies.gpui_util]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "gpui-util-gpui-unofficial"
 
 [dependencies.hdrhistogram]
@@ -336,7 +336,7 @@ default-features = false
 version = "0.9.2"
 
 [dependencies.http_client]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "http-client-gpui-unofficial"
 
 [dependencies.image]
@@ -410,7 +410,7 @@ version = "0.9"
 version = "0.6"
 
 [dependencies.refineable]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "refineable-gpui-unofficial"
 
 [dependencies.regex]
@@ -427,7 +427,7 @@ features = [
 default-features = false
 
 [dependencies.scheduler]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "scheduler-gpui-unofficial"
 
 [dependencies.schemars]
@@ -473,7 +473,7 @@ version = "0.28"
 features = ["derive"]
 
 [dependencies.sum_tree]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "sum-tree-gpui-unofficial"
 
 [dependencies.taffy]
@@ -496,7 +496,7 @@ version = "0.46.0"
 default-features = false
 
 [dependencies.util_macros]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "util-macros-gpui-unofficial"
 
 [dependencies.uuid]
@@ -515,7 +515,7 @@ version = "1.2.0"
 version = "1.1.0"
 
 [dependencies.ztracing]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "ztracing-gpui-unofficial"
 
 [dev-dependencies.backtrace]

@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "gpui-platform-gpui-unofficial"
-version = "1.20.0-pre"
+version = "1.33.1"
 build = false
 autolib = false
 autobins = false
@@ -51,29 +51,29 @@ name = "gpui_platform_gpui_unofficial"
 path = "src/gpui_platform.rs"
 
 [dependencies.gpui]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "gpui-unofficial"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.gpui_linux]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "gpui-linux-gpui-unofficial"
 
 [target.'cfg(target_family = "wasm")'.dependencies.console_error_panic_hook]
 version = "0.1.7"
 
 [target.'cfg(target_family = "wasm")'.dependencies.gpui_web]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "gpui-web-gpui-unofficial"
 
 [target.'cfg(target_os = "macos")'.dependencies.gpui_macos]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "gpui-macos-gpui-unofficial"
 
 [target.'cfg(target_os = "windows")'.dependencies.gpui]
-version = "1.20.0-pre"
+version = "1.33.1"
 features = ["windows-manifest"]
 package = "gpui-unofficial"
 
 [target.'cfg(target_os = "windows")'.dependencies.gpui_windows]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "gpui-windows-gpui-unofficial"

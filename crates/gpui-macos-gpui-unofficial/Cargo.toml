@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "gpui-macos-gpui-unofficial"
-version = "1.20.0-pre"
+version = "1.33.1"
 build = false
 autolib = false
 autobins = false
@@ -43,7 +43,7 @@ name = "gpui_macos_gpui_unofficial"
 path = "src/gpui_macos.rs"
 
 [dependencies.gpui]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "gpui-unofficial"
 
 [target.'cfg(target_os = "macos")'.dependencies.accesskit]
@@ -69,7 +69,7 @@ version = "0.6"
 version = "=0.26.0"
 
 [target.'cfg(target_os = "macos")'.dependencies.collections]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "collections-gpui-unofficial"
 
 [target.'cfg(target_os = "macos")'.dependencies.core-foundation]
@@ -102,11 +102,11 @@ version = "0.5"
 version = "0.3.32"
 
 [target.'cfg(target_os = "macos")'.dependencies.gpui_apple]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "gpui-apple-gpui-unofficial"
 
 [target.'cfg(target_os = "macos")'.dependencies.gpui_util]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "gpui-util-gpui-unofficial"
 
 [target.'cfg(target_os = "macos")'.dependencies.image]
@@ -147,7 +147,7 @@ features = [
 version = "0.5"
 
 [target.'cfg(target_os = "macos")'.dependencies.media]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "media-gpui-unofficial"
 
 [target.'cfg(target_os = "macos")'.dependencies.metal]

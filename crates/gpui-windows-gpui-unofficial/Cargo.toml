@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "gpui-windows-gpui-unofficial"
-version = "1.20.0-pre"
+version = "1.33.1"
 build = "build.rs"
 autolib = false
 autobins = false
@@ -40,7 +40,7 @@ name = "gpui_windows_gpui_unofficial"
 path = "src/gpui_windows.rs"
 
 [dependencies.gpui]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "gpui-unofficial"
 
 [target.'cfg(target_os = "windows")'.dependencies.accesskit]
@@ -54,7 +54,7 @@ version = "0.34"
 version = "1.0.86"
 
 [target.'cfg(target_os = "windows")'.dependencies.collections]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "collections-gpui-unofficial"
 
 [target.'cfg(target_os = "windows")'.dependencies.dunce]
@@ -67,7 +67,7 @@ version = "0.2"
 version = "0.3.32"
 
 [target.'cfg(target_os = "windows")'.dependencies.gpui_util]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "gpui-util-gpui-unofficial"
 
 [target.'cfg(target_os = "windows")'.dependencies.image]

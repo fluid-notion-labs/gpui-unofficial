@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "gpui-apple-gpui-unofficial"
-version = "1.20.0-pre"
+version = "1.33.1"
 build = "build.rs"
 autolib = false
 autobins = false
@@ -35,7 +35,7 @@ name = "gpui_apple_gpui_unofficial"
 path = "src/gpui_apple.rs"
 
 [dependencies.gpui]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "gpui-unofficial"
 
 [target.'cfg(target_os = "macos")'.dependencies.anyhow]
@@ -48,7 +48,7 @@ version = "0.1"
 version = "=0.26.0"
 
 [target.'cfg(target_os = "macos")'.dependencies.collections]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "collections-gpui-unofficial"
 
 [target.'cfg(target_os = "macos")'.dependencies.core-foundation]

@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "ztracing-gpui-unofficial"
-version = "1.20.0-pre"
+version = "1.33.1"
 build = "build.rs"
 autolib = false
 autobins = false
@@ -47,11 +47,11 @@ version = "0.1.40"
 version = "0.3.22"
 
 [dependencies.zlog]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "zlog-gpui-unofficial"
 
 [dependencies.ztracing_macro]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "ztracing-macro-gpui-unofficial"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies.tracing-tracy]

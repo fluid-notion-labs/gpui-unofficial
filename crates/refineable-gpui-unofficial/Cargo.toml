@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "refineable-gpui-unofficial"
-version = "1.20.0-pre"
+version = "1.33.1"
 build = false
 autolib = false
 autobins = false
@@ -30,5 +30,5 @@ path = "src/refineable.rs"
 doctest = false
 
 [dependencies.derive_refineable]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "derive-refineable-gpui-unofficial"

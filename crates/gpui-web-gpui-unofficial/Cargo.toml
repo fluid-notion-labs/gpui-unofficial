@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "gpui-web-gpui-unofficial"
-version = "1.20.0-pre"
+version = "1.33.1"
 build = false
 autolib = false
 autobins = false
@@ -48,15 +48,15 @@ version = "0.1.7"
 version = "0.3.32"
 
 [target.'cfg(target_family = "wasm")'.dependencies.gpui]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "gpui-unofficial"
 
 [target.'cfg(target_family = "wasm")'.dependencies.gpui_wgpu]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "gpui-wgpu-gpui-unofficial"
 
 [target.'cfg(target_family = "wasm")'.dependencies.http_client]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "http-client-gpui-unofficial"
 
 [target.'cfg(target_family = "wasm")'.dependencies.js-sys]
@@ -77,7 +77,7 @@ features = ["nightly"]
 version = "0.6"
 
 [target.'cfg(target_family = "wasm")'.dependencies.scheduler]
-version = "1.20.0-pre"
+version = "1.33.1"
 package = "scheduler-gpui-unofficial"
 
 [target.'cfg(target_family = "wasm")'.dependencies.uuid]
