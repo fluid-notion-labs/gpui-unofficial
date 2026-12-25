@@ -47,50 +47,46 @@ gpui_component = { package = "gpui-component", path = "../../vendor/gpui-kit/cra
 gpui_kit_assets = { package = "gpui-kit-assets", path = "../../vendor/gpui-kit/crates/assets" }
 
 [patch.crates-io]
-# r600 compatibility patches (this machine: HD 5770, GL-only, no Vulkan,
-# 0 vertex-stage storage blocks). Same stack mbed uses — see
-# research/r600-bevy/index.md. Fork branches: bevy-r600 r600-0.20.0,
-# wgpu-r600 r600-30.0.1 (wgpu 30, required by bevy 0.20). bevy_mikktspace is NOT here: it lives in
-# its own repo, so the registry version is correct.
-bevy = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_render = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-naga = { git = "https://github.com/fluid-notion-labs/wgpu-r600", branch = "r600-30.0.1" }
-# wgpu 30 split naga's shared types into a separate crate; it must come
-# from the same fork or the fork's naga and the registry's wgpu-hal see
-# two incompatible copies.
-naga-types = { git = "https://github.com/fluid-notion-labs/wgpu-r600", branch = "r600-30.0.1" }
-bevy_a11y = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_app = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_asset = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_camera = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_color = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_core_pipeline = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_derive = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_ecs = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_gizmos = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_image = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_input = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_light = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_log = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_math = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_mesh = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_pbr = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_picking = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_platform = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_reflect = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_shader = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_state = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_time = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_transform = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_ui = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_ui_render = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_utils = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_window = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
-bevy_winit = { git = "https://github.com/fluid-notion-labs/bevy-r600", branch = "r600-0.20.0" }
+# r600 compatibility patches (bevy-r600 / wgpu-r600 forks) were retired
+# 2026-07-15 when this machine moved to an RTX 5060 (Vulkan). Stock
+# crates.io bevy/wgpu/naga now; history lives in the `-disabled` fork
+# branches (docs/retire-r600.md).
 
 # Keep the vendored gpui-unofficial 1.20.0-pre closure pinned: the fork's
 # own [patch.crates-io] does not propagate through path dependencies,
 # so mirror it here with paths rewritten out of the vendor tree.
+collections-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/collections-gpui-unofficial" }
+derive-refineable-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/derive-refineable-gpui-unofficial" }
+gpui-apple-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/gpui-apple-gpui-unofficial" }
+gpui-linux-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/gpui_linux" }
+gpui-macos-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/gpui-macos-gpui-unofficial" }
+gpui-macros-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/gpui-macros-gpui-unofficial" }
+gpui-platform-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/gpui_platform" }
+gpui-shared-string-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/gpui-shared-string-gpui-unofficial" }
+gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/gpui" }
+gpui-util-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/gpui-util-gpui-unofficial" }
+gpui-web-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/gpui-web-gpui-unofficial" }
+gpui-wgpu-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/gpui_wgpu" }
+gpui-windows-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/gpui-windows-gpui-unofficial" }
+http-client-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/http-client-gpui-unofficial" }
+media-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/media-gpui-unofficial" }
+path-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/path-gpui-unofficial" }
+perf-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/perf-gpui-unofficial" }
+refineable-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/refineable-gpui-unofficial" }
+scheduler-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/scheduler-gpui-unofficial" }
+sum-tree-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/sum-tree-gpui-unofficial" }
+util-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/util-gpui-unofficial" }
+util-macros-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/util-macros-gpui-unofficial" }
+zlog-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/zlog-gpui-unofficial" }
+ztracing-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/ztracing-gpui-unofficial" }
+ztracing-macro-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/ztracing-macro-gpui-unofficial" }
+
+# gpui-kit inherits its gpui closure from git (rev-pinned snapshot). A
+# [patch.crates-io] entry only catches crates.io-sourced deps, so mirror
+# the same vendor paths under the git URL — without this, re-resolution
+# can flip the kit's gpui to the git checkout and put two gpui copies in
+# the graph (type mismatches everywhere).
+[patch."https://github.com/fluid-notion-labs/gpui-unofficial"]
 collections-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/collections-gpui-unofficial" }
 derive-refineable-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/derive-refineable-gpui-unofficial" }
 gpui-apple-gpui-unofficial = { path = "../../vendor/gpui-unofficial/crates/gpui-apple-gpui-unofficial" }
