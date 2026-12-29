@@ -3,7 +3,7 @@ use anyhow::{Context as _, Result};
 use block2::RcBlock;
 use gpui::{
     AtlasTextureId, Bounds, ContentMask, DevicePixels, PaintSurface, PaintedPath, PrimitiveBatch,
-    ScaledPixels, Scene, Size, quad_depth, quad_depth_scale, size,
+    ScaledPixels, Scene, Size, SurfaceSource, quad_depth, quad_depth_scale, size,
 };
 #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
 use image::RgbaImage;
@@ -1205,7 +1205,11 @@ impl MetalRenderer {
         }
 
         for (index, surface) in surfaces.iter().enumerate() {
-            let image_buffer = &surface.image_buffer;
+            let image_buffer = match &surface.source {
+                SurfaceSource::Surface(buffer) => buffer,
+                #[allow(unreachable_patterns)]
+                _ => continue,
+            };
             let texture_size = size(
                 DevicePixels::from(CVPixelBufferGetWidth(image_buffer) as i32),
                 DevicePixels::from(CVPixelBufferGetHeight(image_buffer) as i32),
@@ -1840,7 +1844,7 @@ mod tests {
             order: 0,
             bounds,
             content_mask: ContentMask { bounds },
-            image_buffer: image_buffer.clone(),
+            source: SurfaceSource::Surface(image_buffer.clone()),
         });
         drop(image_buffer);
         scene.finish();

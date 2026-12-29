@@ -2203,6 +2203,7 @@ dependencies = [
  "wasm-bindgen",
  "web-sys",
  "web-time",
+ "wgpu",
  "windows 0.62.2",
  "windows-capture",
  "zed-scap",

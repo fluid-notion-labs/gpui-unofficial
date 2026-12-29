@@ -46,6 +46,7 @@ screen-capture = [
 windows-manifest = ["dep:embed-resource"]
 profiler = ["dep:hdrhistogram"]
 stacker = ["dep:stacksafe"]
+wgpu = ["dep:wgpu"]
 hot-reload = [
     "dep:async-tungstenite",
     "dep:dioxus-cli-config",
@@ -121,6 +122,7 @@ tiny-skia-path = "0.12"
 url.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 web-time = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
 heapless.workspace = true
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
