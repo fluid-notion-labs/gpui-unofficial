@@ -883,6 +883,7 @@ impl WaylandClientState {
 ///
 /// Not `Clone`: dropping it tears down the connection and its event-loop sources.
 /// A bare `wl_display` pointer for binding a wgpu instance to this connection.
+#[derive(Debug)]
 struct RawDisplay(*mut std::ffi::c_void);
 
 // Safety: points at the wl_display, which outlives every window; wgpu needs

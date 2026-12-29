@@ -154,6 +154,7 @@ impl DisplayConnection {
         options: gpui::TextureWindowOptions,
     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
         match self {
+            #[cfg(any(feature = "wayland", feature = "x11"))]
             DisplayConnection::Headless(connection) => {
                 connection.open_texture_window(handle, options)
             }
@@ -164,6 +165,11 @@ impl DisplayConnection {
             #[cfg(feature = "x11")]
             DisplayConnection::X11(_) => {
                 anyhow::bail!("texture windows are not supported by the x11 client")
+            }
+            #[cfg(not(any(feature = "wayland", feature = "x11")))]
+            _ => {
+                let _ = (handle, options);
+                anyhow::bail!("texture windows require a display backend feature")
             }
         }
     }
