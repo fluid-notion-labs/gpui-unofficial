@@ -149,6 +149,42 @@ impl WgpuContext {
         Self::new_with_options(instance, surface, config, compositor_gpu, true)
     }
 
+    /// Creates a `WgpuContext` from externally-initialized wgpu resources.
+    ///
+    /// Use this when you need to share a wgpu `Instance`, `Adapter`, `Device`,
+    /// and `Queue` with other wgpu-based libraries (e.g. a video decoder or
+    /// compute framework). The caller is responsible for creating the resources
+    /// and ensuring the adapter and device are compatible with the surfaces that
+    /// GPUI will create for its windows.
+    ///
+    /// A device-lost callback is installed on the provided device; if the caller
+    /// has already set one it will be replaced.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn from_shared_resources(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+    ) -> anyhow::Result<Self> {
+        let dual_source_blending = adapter
+            .features()
+            .contains(wgpu::Features::DUAL_SOURCE_BLENDING);
+        let color_texture_format = Self::select_color_texture_format(&adapter)?;
+        let errors = DeviceErrorState::install(&device);
+        let backend = WgpuBackend::Native(adapter.get_info().backend);
+
+        Ok(Self {
+            instance,
+            adapter,
+            device,
+            queue,
+            backend,
+            dual_source_blending,
+            color_texture_format,
+            errors,
+        })
+    }
+
     #[cfg(not(target_family = "wasm"))]
     fn new_with_options(
         instance: wgpu::Instance,
@@ -434,7 +470,11 @@ impl WgpuContext {
         Ok(PreparedWebGraphics { context, surface })
     }
 
-    async fn create_device(
+    /// Request a wgpu device from `adapter` with the features and limits that
+    /// GPUI's renderer requires (e.g. dual-source blending when available).
+    ///
+    /// Returns `(device, queue, dual_source_blending, color_texture_format)`.
+    pub async fn create_device(
         adapter: &wgpu::Adapter,
     ) -> anyhow::Result<(wgpu::Device, wgpu::Queue, bool, TextureFormat)> {
         let dual_source_blending = adapter

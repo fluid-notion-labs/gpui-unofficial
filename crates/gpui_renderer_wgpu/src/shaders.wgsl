@@ -1505,3 +1505,24 @@ fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
 
     return ycbcr_to_RGB * y_cb_cr;
 }
+
+@group(1) @binding(0) var<uniform> surface_rgba_locals: SurfaceParams;
+@group(1) @binding(1) var t_surface_rgba: texture_2d<f32>;
+@group(1) @binding(2) var s_surface_rgba: sampler;
+
+@vertex
+fn vs_surface_rgba(@builtin(vertex_index) vertex_id: u32) -> SurfaceVarying {
+    let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
+
+    var out = SurfaceVarying();
+    let clipped = clip_to_mask(unit_vertex, surface_rgba_locals.bounds, surface_rgba_locals.content_mask);
+    out.position = to_device_position_impl(clipped.position);
+    // The whole texture is copied, so sample at the vertex's position within the unclipped bounds.
+    out.texture_position = clipped.unit_vertex;
+    return out;
+}
+
+@fragment
+fn fs_surface_rgba(input: SurfaceVarying) -> @location(0) vec4<f32> {
+    return textureSampleLevel(t_surface_rgba, s_surface_rgba, input.texture_position, 0.0);
+}
