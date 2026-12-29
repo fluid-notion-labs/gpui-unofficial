@@ -13,12 +13,18 @@ pub(crate) use window::HeadlessWindow;
 pub(crate) struct HeadlessConnection {
     /// Cloned into every open window, so its count tells whether windows are open.
     window_lease: Rc<()>,
+    /// Shared by texture windows opened on this connection, so a host texture
+    /// window and its children render on one device.
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    gpu_context: gpui_renderer_wgpu::GpuContext,
 }
 
 impl HeadlessConnection {
     pub(crate) fn new() -> Self {
         Self {
             window_lease: Rc::new(()),
+            #[cfg(any(feature = "wayland", feature = "x11"))]
+            gpu_context: gpui_renderer_wgpu::GpuContext::new(Default::default()),
         }
     }
 
@@ -43,5 +49,22 @@ impl HeadlessConnection {
             params,
             self.window_lease.clone(),
         )))
+    }
+
+    /// Opens a window that renders into an offscreen wgpu texture via
+    /// [`crate::linux::TextureWindow`], sharing this connection's GPU context.
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    pub(crate) fn open_texture_window(
+        &self,
+        _handle: AnyWindowHandle,
+        options: gpui::TextureWindowOptions,
+    ) -> anyhow::Result<Box<dyn PlatformWindow>> {
+        let window = crate::linux::TextureWindow::new(
+            self.gpu_context.clone(),
+            None,
+            options,
+            gpui::WindowAppearance::Dark,
+        )?;
+        Ok(Box::new(window))
     }
 }

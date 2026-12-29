@@ -1,9 +1,10 @@
-use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
+use crate::{CompositorGpuHint, DeviceErrorState, GpuContext, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use gpui::{
-    AtlasTextureId, Bounds, DevicePixels, GpuSpecs, PaintedPath, PrimitiveBatch, ScaledPixels,
-    Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
+    AtlasTextureId, Bounds, DevicePixels, ExternalTexture, ExternalTextureId, GpuSpecs,
+    PaintedPath, PrimitiveBatch, ScaledPixels, Scene, Size, get_gamma_correction_ratios,
+    quad_depth, quad_depth_scale,
 };
 use gpui_util::collections::FxHashMap;
 use log::warn;
@@ -181,9 +182,6 @@ struct WgpuBindGroupLayouts {
     surface_rgba: wgpu::BindGroupLayout,
 }
 
-/// Shared GPU context reference, used to coordinate device recovery across multiple windows.
-pub type GpuContext = Rc<RefCell<Option<WgpuContext>>>;
-
 enum InstanceData {
     Storage(wgpu::Buffer),
     // Used when storage buffers are unavailable. A uint texture keeps the records available to
@@ -322,9 +320,7 @@ impl WgpuRenderer {
         // The surface must be created with the same instance that will be used for
         // adapter selection, otherwise wgpu will panic.
         let instance = gpu_context
-            .borrow()
-            .as_ref()
-            .map(|ctx| ctx.instance.clone())
+            .instance()
             .unwrap_or_else(|| WgpuContext::instance(Some(Box::new(window.clone()))));
 
         // Safety: The caller guarantees that the window handle is valid for the
@@ -336,26 +332,16 @@ impl WgpuRenderer {
                 .map_err(|e| anyhow::anyhow!("Failed to create surface: {e}"))?
         };
 
-        let mut ctx_ref = gpu_context.borrow_mut();
-        let surface_configured = ctx_ref.is_none();
-        let context = match ctx_ref.as_mut() {
-            Some(context) => {
-                context.check_compatible_with_surface(&surface)?;
-                context
-            }
-            None => ctx_ref.insert(WgpuContext::new(
-                instance,
-                &surface,
-                &config,
-                compositor_gpu,
-            )?),
-        };
+        gpu_context.check_compatible_with_surface(&surface)?;
+        let surface_configured = !gpu_context.is_initialized();
+        gpu_context.ensure_initialized(instance, &surface, &config, compositor_gpu)?;
+        let context = gpu_context.with_context_ref(|ctx| ctx.clone());
 
-        let atlas = Arc::new(WgpuAtlas::from_context(context));
+        let atlas = Arc::new(WgpuAtlas::from_context(&context));
 
         Self::new_internal(
-            Some(Rc::clone(&gpu_context)),
-            context,
+            Some(gpu_context.clone()),
+            &context,
             surface,
             config,
             surface_configured,
@@ -2309,10 +2295,7 @@ impl WgpuRenderer {
         let gpu_context = self.context.as_ref().expect("recover requires gpu_context");
 
         // Check if another window already recovered the context
-        let needs_new_context = gpu_context
-            .borrow()
-            .as_ref()
-            .is_none_or(|ctx| ctx.device_lost());
+        let needs_new_context = gpu_context.needs_new_context();
 
         let window_handle = window
             .window_handle()
@@ -2332,7 +2315,7 @@ impl WgpuRenderer {
 
             // Drop old resources to release Arc<Device>/Arc<Queue> and GPU resources
             self.state = RendererState::Released;
-            *gpu_context.borrow_mut() = None;
+            gpu_context.clear_context();
 
             // Wait briefly for the GPU driver to stabilize, then try to
             // recreate the context without software renderers. If this fails
@@ -2342,31 +2325,23 @@ impl WgpuRenderer {
 
             let instance = WgpuContext::instance(Some(Box::new(window.clone())));
             let surface = create_surface(&instance, window_handle.as_raw())?;
-            let new_context = WgpuContext::new_rejecting_software(
-                instance,
-                &surface,
-                &config,
-                self.compositor_gpu,
-            )?;
-            *gpu_context.borrow_mut() = Some(new_context);
+            gpu_context.replace_context(instance, &surface, &config, self.compositor_gpu, true)?;
             surface
         } else {
-            let ctx_ref = gpu_context.borrow();
-            let instance = &ctx_ref.as_ref().unwrap().instance;
-            create_surface(instance, window_handle.as_raw())?
+            let instance = gpu_context.instance().expect("context should exist");
+            create_surface(&instance, window_handle.as_raw())?
         };
 
-        let gpu_context = Rc::clone(gpu_context);
-        let ctx_ref = gpu_context.borrow();
-        let context = ctx_ref.as_ref().expect("context should exist");
+        let gpu_context = gpu_context.clone();
+        let context = gpu_context.with_context_ref(|ctx| ctx.clone());
 
         self.state = RendererState::Released;
-        self.atlas.handle_device_lost(context);
+        self.atlas.handle_device_lost(&context);
 
         let is_bgr = self.is_bgr;
         *self = Self::new_internal(
             Some(gpu_context.clone()),
-            context,
+            &context,
             surface,
             config,
             needs_new_context,
@@ -2902,6 +2877,246 @@ impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
         let stats = profiler.take_stats(&self.context.queue)?;
         self.check_gpu_errors()?;
         Ok(stats)
+    }
+}
+
+/// A renderer that draws a texture window's frames into an offscreen texture
+/// it owns, sharing the embedder's [`GpuContext`] so a host window on the same
+/// device can sample the result. Unlike [`WgpuHeadlessRenderer`] this is
+/// available in production builds: the target is sampleable (`TEXTURE_BINDING`),
+/// cleared transparent, and composited premultiplied, matching a real window
+/// with a transparent background.
+#[cfg(not(target_family = "wasm"))]
+pub struct WgpuTextureRenderer {
+    context: WgpuContext,
+    core: WgpuRendererCore,
+    target_format: wgpu::TextureFormat,
+    target: Option<TextureTarget>,
+    observed_error_generation: u64,
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct TextureTarget {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    size: Size<DevicePixels>,
+    /// Fresh per allocation, so hosts notice when the target was recreated.
+    external_id: ExternalTextureId,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl WgpuTextureRenderer {
+    /// Creates a renderer sharing `gpu_context`. An empty context is
+    /// initialized headlessly; `instance`, when given, should be bound to the
+    /// display server if real windows will share the context later, since their
+    /// surfaces are created through it.
+    pub fn new(gpu_context: GpuContext, instance: Option<wgpu::Instance>) -> anyhow::Result<Self> {
+        let (context, target_format) = gpu_context.ensure_initialized_headless(instance)?;
+        let observed_error_generation = context.errors().current_generation();
+        let atlas = Arc::new(WgpuAtlas::from_context(&context));
+        let core = WgpuRendererCore::new(
+            &context,
+            atlas,
+            target_format,
+            wgpu::CompositeAlphaMode::PreMultiplied,
+        );
+        Ok(Self {
+            context,
+            core,
+            target_format,
+            target: None,
+            observed_error_generation,
+        })
+    }
+
+    fn ensure_target(&mut self, size: Size<DevicePixels>) -> anyhow::Result<&TextureTarget> {
+        let max = self.core.max_texture_size as i32;
+        anyhow::ensure!(
+            size.width.0 > 0 && size.height.0 > 0,
+            "invalid texture window size: {size:?}"
+        );
+        let size = Size {
+            width: DevicePixels(size.width.0.min(max)),
+            height: DevicePixels(size.height.0.min(max)),
+        };
+        if self
+            .target
+            .as_ref()
+            .is_none_or(|target| target.size != size)
+        {
+            let texture = self
+                .context
+                .device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("texture_window_target"),
+                    size: wgpu::Extent3d {
+                        width: size.width.0 as u32,
+                        height: size.height.0 as u32,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.target_format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            self.target = Some(TextureTarget {
+                texture,
+                view,
+                size,
+                external_id: ExternalTextureId::next(),
+            });
+        }
+        Ok(self.target.as_ref().expect("target was just created"))
+    }
+
+    fn check_gpu_errors(&mut self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.context.device_lost(),
+            "GPU device was lost during texture window rendering"
+        );
+        if let Some(error) = self
+            .context
+            .errors()
+            .observe_error(&mut self.observed_error_generation)
+        {
+            anyhow::bail!("GPU error during texture window rendering: {error}");
+        }
+        Ok(())
+    }
+
+    /// Renders `scene` into the offscreen target at `size` (device pixels).
+    pub fn render_scene(&mut self, scene: &Scene, size: Size<DevicePixels>) -> anyhow::Result<()> {
+        self.check_gpu_errors()?;
+        let view = self.ensure_target(size)?.view.clone();
+        let size = self.target.as_ref().expect("target was just created").size;
+        self.core
+            .render_frame(scene, &view, size, wgpu::Color::TRANSPARENT, None)
+    }
+
+    /// The most recent frame as a texture a host renderer on the same device
+    /// can register with its atlas and sample. `None` until a frame was drawn.
+    pub fn external_texture(&self) -> Option<ExternalTexture> {
+        let target = self.target.as_ref()?;
+        Some(ExternalTexture {
+            id: target.external_id,
+            size: target.size,
+            premultiplied_alpha: true,
+            handle: Arc::new(target.view.clone()),
+        })
+    }
+
+    /// The sprite atlas this renderer uploads glyphs and images into.
+    pub fn sprite_atlas(&self) -> Arc<dyn gpui::PlatformAtlas> {
+        self.core.atlas.clone()
+    }
+
+    /// Whether the device supports dual-source blending (subpixel text).
+    pub fn supports_dual_source_blending(&self) -> bool {
+        self.context.supports_dual_source_blending()
+    }
+
+    /// A description of the GPU backing this renderer.
+    pub fn gpu_specs(&self) -> GpuSpecs {
+        let info = self.context.adapter.get_info();
+        GpuSpecs {
+            is_software_emulated: info.device_type == wgpu::DeviceType::Cpu,
+            device_name: info.name.clone(),
+            driver_name: info.driver.clone(),
+            driver_info: info.driver_info.clone(),
+        }
+    }
+
+    /// Copies the most recently rendered frame back to the CPU as straight RGBA.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn read_frame(&mut self) -> anyhow::Result<image::RgbaImage> {
+        let target = self
+            .target
+            .as_ref()
+            .context("no frame has been rendered yet")?;
+        let width = target.texture.width();
+        let height = target.texture.height();
+        let bytes_per_row = width * 4;
+        let padded_bytes_per_row =
+            bytes_per_row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer_size = u64::from(padded_bytes_per_row) * u64::from(height);
+        let device = &self.context.device;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("texture_window_readback"),
+            size: buffer_size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_texture_to_buffer(
+            target.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_bytes_per_row),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let submission = self
+            .context
+            .queue
+            .submit(std::iter::once(encoder.finish()))
+            .context("texture window readback submission did not start")?;
+        let (sender, receiver) = std::sync::mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(std::time::Duration::from_secs(30)),
+            })
+            .map_err(|error| {
+                anyhow::anyhow!("failed to wait for texture window readback: {error}")
+            })?;
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .context("texture window readback mapping never completed")?
+            .context("failed to map texture window readback buffer")?;
+        self.check_gpu_errors()?;
+        let mapped = readback.slice(..).get_mapped_range()?;
+        let mut pixels = Vec::with_capacity((bytes_per_row * height) as usize);
+        for row in mapped.chunks_exact(padded_bytes_per_row as usize) {
+            pixels.extend_from_slice(&row[..bytes_per_row as usize]);
+        }
+        drop(mapped);
+        readback.unmap();
+        // The target is premultiplied; bring it back to straight alpha for the
+        // image, matching PlatformWindow::render_to_image's straight output.
+        for pixel in pixels.chunks_exact_mut(4) {
+            let alpha = pixel[3];
+            if alpha > 0 && alpha < 255 {
+                for channel in &mut pixel[..3] {
+                    *channel = ((*channel as u32 * 255) / alpha as u32).min(255) as u8;
+                }
+            }
+        }
+        if self.target_format == wgpu::TextureFormat::Bgra8Unorm {
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+        }
+        image::RgbaImage::from_raw(width, height, pixels)
+            .context("readback size did not match target size")
     }
 }
 

@@ -17,6 +17,11 @@ use std::{
 #[expect(missing_docs)]
 pub type DrawOrder = u32;
 
+/// [`PolychromeSprite`] flag: the tile's color channels are premultiplied by
+/// alpha (a texture window's render target), so the renderer must bring them
+/// back to straight alpha before blending. Atlas images are straight alpha.
+pub const POLYCHROME_SPRITE_PREMULTIPLIED: u32 = 1;
+
 /// A boolean stored as a `u32` so that GPU-facing structs contain no
 /// compiler-inserted padding bytes, which would be undefined behavior to
 /// reinterpret as `&[u8]` when writing instance buffers. Guaranteed to be
@@ -1149,7 +1154,8 @@ impl From<SubpixelSprite> for Primitive {
 #[expect(missing_docs)]
 pub struct PolychromeSprite {
     pub order: DrawOrder,
-    pub pad: u32,
+    /// Bit flags; see [`POLYCHROME_SPRITE_PREMULTIPLIED`].
+    pub flags: u32,
     pub tile: AtlasTile,
     pub grayscale: PaddedBool32,
     pub opacity: f32,

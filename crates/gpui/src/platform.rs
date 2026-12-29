@@ -453,6 +453,17 @@ pub trait Platform: 'static {
         options: WindowParams,
     ) -> anyhow::Result<Box<dyn PlatformWindow>>;
 
+    /// Opens a window that renders into an offscreen texture instead of a
+    /// compositor surface. The platform never delivers input or frame requests
+    /// to it; a host window drives both.
+    fn open_texture_window(
+        &self,
+        _handle: AnyWindowHandle,
+        _options: TextureWindowOptions,
+    ) -> anyhow::Result<Box<dyn PlatformWindow>> {
+        anyhow::bail!("texture windows are not supported on this platform")
+    }
+
     /// Returns the appearance of the application's windows.
     fn window_appearance(&self) -> WindowAppearance;
 
@@ -1552,6 +1563,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn render_to_image(&self, _scene: &Scene) -> Result<RgbaImage> {
         anyhow::bail!("render_to_image not implemented for this platform")
     }
+
+    /// For texture windows: the GPU texture holding the most recently drawn
+    /// frame, for a host to register with its atlas and sample directly. The
+    /// id changes whenever the texture is recreated (for example on resize).
+    fn external_texture(&self) -> Option<ExternalTexture> {
+        None
+    }
 }
 
 /// A renderer for headless windows that can produce real rendered output.
@@ -1573,6 +1591,12 @@ pub trait PlatformHeadlessRenderer {
 
     /// Returns the sprite atlas used by this renderer.
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
+
+    /// The offscreen target as a texture another renderer on the same device
+    /// can sample. See [`PlatformWindow::external_texture`].
+    fn external_texture(&self) -> Option<ExternalTexture> {
+        None
+    }
 
     /// Waits for frames submitted by [`Self::render_scene`] since the last call to
     /// finish, then returns their GPU statistics. Fails with [`GpuStatsUnsupported`]
@@ -1928,6 +1952,17 @@ pub trait PlatformAtlas {
 
     fn remove_where(&self, predicate: &mut dyn FnMut(&AtlasKey) -> bool);
 
+    /// Makes a texture owned outside the atlas addressable as a tile covering
+    /// the whole texture, so sprites can sample it without any copy. Calling
+    /// this again with the same id returns the existing tile.
+    fn register_external_texture(&self, _texture: &ExternalTexture) -> Result<AtlasTile> {
+        anyhow::bail!("external textures are not supported by this atlas")
+    }
+
+    /// Forgets an external texture; sprites referencing its tile must not be
+    /// drawn afterwards.
+    fn remove_external_texture(&self, _id: ExternalTextureId) {}
+
     fn texture_bytes(&self, texture_id: AtlasTextureId) -> usize;
 
     /// Returns `true` if the atlas was cleared or any glyph tile was removed
@@ -1937,6 +1972,45 @@ pub trait PlatformAtlas {
     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
     fn contains(&self, _key: &AtlasKey) -> bool {
         false
+    }
+}
+
+/// Identifies an [`ExternalTexture`]. Ids are unique for the life of the
+/// process, so a recreated texture never aliases a stale registration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ExternalTextureId(u64);
+
+impl ExternalTextureId {
+    /// Allocates a fresh id.
+    pub fn next() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+/// A GPU texture owned by something other than an atlas (a texture window's
+/// render target) that an atlas on the same device can expose as a tile.
+#[derive(Clone)]
+pub struct ExternalTexture {
+    /// Identity of this texture; see [`ExternalTextureId`].
+    pub id: ExternalTextureId,
+    /// Size of the texture in device pixels; the tile covers all of it.
+    pub size: Size<DevicePixels>,
+    /// Whether the color channels are premultiplied by alpha. Atlas images
+    /// are straight alpha, so sprites sampling this texture must be told.
+    pub premultiplied_alpha: bool,
+    /// Backend handle, e.g. a `wgpu::TextureView`; the atlas downcasts it and
+    /// rejects handles from another backend.
+    pub handle: Arc<dyn std::any::Any>,
+}
+
+impl std::fmt::Debug for ExternalTexture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExternalTexture")
+            .field("id", &self.id)
+            .field("size", &self.size)
+            .field("premultiplied_alpha", &self.premultiplied_alpha)
+            .finish_non_exhaustive()
     }
 }
 
@@ -2979,6 +3053,32 @@ pub struct WindowParams {
 
     #[cfg(target_os = "macos")]
     pub use_display_p3: bool,
+}
+
+/// Options for [`crate::App::open_texture_window`]. A texture window has no
+/// compositor surface; it is sized and scaled by these options and by
+/// [`crate::Window::resize`] alone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextureWindowOptions {
+    /// Logical size of the window's viewport.
+    pub size: Size<Pixels>,
+    /// Ratio of device pixels to logical pixels. Hosts that composite the
+    /// texture should pass their own scale factor so the child renders at
+    /// the host's native resolution.
+    pub scale_factor: f32,
+    /// Whether the texture keeps an alpha channel. Transparent textures are
+    /// composited over whatever the host paints beneath them.
+    pub window_background: WindowBackgroundAppearance,
+}
+
+impl Default for TextureWindowOptions {
+    fn default() -> Self {
+        Self {
+            size: DEFAULT_WINDOW_SIZE,
+            scale_factor: 1.0,
+            window_background: WindowBackgroundAppearance::Transparent,
+        }
+    }
 }
 
 /// Represents the status of how a window should be opened.

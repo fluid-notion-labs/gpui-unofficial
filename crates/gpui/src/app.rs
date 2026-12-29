@@ -1783,15 +1783,42 @@ impl App {
         })
     }
 
+    /// Opens a window that renders into an offscreen texture instead of a
+    /// compositor surface. It is a complete window (own root view, focus,
+    /// hit-testing, dispatch tree), but the platform never draws it or sends
+    /// it input: another window composites it with
+    /// [`Window::paint_texture_window`], forwards input with
+    /// [`Window::dispatch_event`], and grants it the keyboard with
+    /// [`Window::set_texture_active`].
+    ///
+    /// Unlike [`App::open_window`] this is synchronous: a texture window has no
+    /// compositor round-trip, so there is nothing to await. Fails on platforms
+    /// without texture window support.
+    pub fn open_texture_window<V: 'static + Render>(
+        &mut self,
+        options: crate::TextureWindowOptions,
+        build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+    ) -> anyhow::Result<WindowHandle<V>> {
+        self.open_window_with(crate::WindowInit::Texture(options), build_root_view)
+    }
+
     pub(crate) fn open_window_sync<V: 'static + Render>(
         &mut self,
         options: crate::WindowOptions,
         build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
     ) -> anyhow::Result<WindowHandle<V>> {
+        self.open_window_with(crate::WindowInit::Surface(options), build_root_view)
+    }
+
+    fn open_window_with<V: 'static + Render>(
+        &mut self,
+        init: crate::WindowInit,
+        build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+    ) -> anyhow::Result<WindowHandle<V>> {
         self.update(|cx| {
             let id = cx.windows.insert(None);
             let handle = WindowHandle::new(id);
-            match Window::new(handle.into(), options, cx) {
+            match Window::new(handle.into(), init, cx) {
                 Ok(mut window) => {
                     cx.window_update_stack.push(WindowUpdateEntry {
                         window_id: id,
@@ -1812,6 +1839,11 @@ impl App {
                     // on windows we quite frequently lose the race and return a window that has never rendered, which leads to a crash
                     // where DispatchTree::root_node_id asserts on empty nodes
                     let clear = window.draw(cx);
+                    // A texture window has pixels only once presented, and
+                    // nothing presents it until a host paints it.
+                    if window.is_texture_window() {
+                        window.present();
+                    }
                     clear.clear(cx);
 
                     cx.window_handles.insert(id, window.handle);

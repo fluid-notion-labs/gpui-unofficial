@@ -21,6 +21,218 @@ pub struct WgpuContext {
     errors: Arc<DeviceErrorState>,
 }
 
+/// Configuration for GPU context initialization.
+///
+/// Use the builder methods to customise which wgpu features are requested when
+/// the device is created.
+#[derive(Default, Clone)]
+pub struct GpuContextConfig {
+    additional_features: Option<wgpu::Features>,
+    all_adapter_features: bool,
+}
+
+impl GpuContextConfig {
+    /// Request additional wgpu features on top of what GPUI requires internally.
+    pub fn with_additional_features(mut self, features: wgpu::Features) -> Self {
+        *self
+            .additional_features
+            .get_or_insert(wgpu::Features::empty()) |= features;
+        self
+    }
+
+    /// When `true`, request *all* features reported by the adapter instead of
+    /// only the ones GPUI needs. Embedders that adopt GPUI's device into another
+    /// engine (e.g. bevy) use this so that engine's required features are present.
+    pub fn with_all_adapter_features(mut self, enabled: bool) -> Self {
+        self.all_adapter_features = enabled;
+        self
+    }
+}
+
+struct GpuContextInner {
+    context: Option<WgpuContext>,
+    config: GpuContextConfig,
+}
+
+/// Shared GPU context reference, used to coordinate device recovery across
+/// multiple windows and to carry configuration for device creation.
+///
+/// May be empty: the first window's renderer then fills it, with an instance
+/// bound to the platform's own display connection. Callers that need to build
+/// content on the same device (embedded engines, video decoders) hold the
+/// same handle and read it back once initialized.
+#[derive(Clone)]
+pub struct GpuContext {
+    inner: std::rc::Rc<std::cell::RefCell<GpuContextInner>>,
+}
+
+impl GpuContext {
+    /// Create a new `GpuContext` with the given configuration.
+    pub fn new(config: GpuContextConfig) -> Self {
+        Self {
+            inner: std::rc::Rc::new(std::cell::RefCell::new(GpuContextInner {
+                context: None,
+                config,
+            })),
+        }
+    }
+
+    /// Create a `GpuContext` that already holds an initialised `WgpuContext`.
+    ///
+    /// The config is set to defaults since the device was created externally.
+    pub fn from_wgpu_context(wgpu_context: WgpuContext) -> Self {
+        Self {
+            inner: std::rc::Rc::new(std::cell::RefCell::new(GpuContextInner {
+                context: Some(wgpu_context),
+                config: GpuContextConfig::default(),
+            })),
+        }
+    }
+
+    /// Returns `true` if the underlying `WgpuContext` has been initialised.
+    pub fn is_initialized(&self) -> bool {
+        self.inner.borrow().context.is_some()
+    }
+
+    /// Returns `true` if the underlying `WgpuContext` has been initialised and
+    /// reports that the GPU device was lost.
+    pub fn device_lost(&self) -> bool {
+        self.with_context(|ctx| ctx.device_lost()).unwrap_or(false)
+    }
+
+    /// Returns `true` if the `WgpuContext` has not been initialised, or was
+    /// initialised but the device has been lost.
+    pub fn needs_new_context(&self) -> bool {
+        self.inner
+            .borrow()
+            .context
+            .as_ref()
+            .is_none_or(|ctx| ctx.device_lost())
+    }
+
+    /// Returns `true` if dual-source blending is supported by the current GPU.
+    pub fn supports_dual_source_blending(&self) -> bool {
+        self.with_context(|ctx| ctx.supports_dual_source_blending())
+            .unwrap_or(false)
+    }
+
+    /// Clone the wgpu `Instance` from the underlying context, if initialised.
+    pub fn instance(&self) -> Option<wgpu::Instance> {
+        self.with_context(|ctx| ctx.instance.clone())
+    }
+
+    /// Clone the wgpu `Device` from the underlying context, if initialised.
+    pub fn device(&self) -> Option<Arc<wgpu::Device>> {
+        self.with_context(|ctx| ctx.device.clone())
+    }
+
+    /// Clone the wgpu `Queue` from the underlying context, if initialised.
+    pub fn queue(&self) -> Option<Arc<wgpu::Queue>> {
+        self.with_context(|ctx| ctx.queue.clone())
+    }
+
+    /// Run a callback with read access to the `WgpuContext`, if initialised.
+    pub fn with_context<R>(&self, f: impl FnOnce(&WgpuContext) -> R) -> Option<R> {
+        let inner = self.inner.borrow();
+        inner.context.as_ref().map(f)
+    }
+
+    /// Run a callback with read access to the underlying `WgpuContext`.
+    ///
+    /// Panics if the context has not been initialised.
+    pub fn with_context_ref<R>(&self, f: impl FnOnce(&WgpuContext) -> R) -> R {
+        let inner = self.inner.borrow();
+        f(inner.context.as_ref().expect("WgpuContext not initialised"))
+    }
+
+    /// Check that the current adapter is compatible with `surface`.
+    /// No-op when the context has not been initialised yet.
+    pub fn check_compatible_with_surface(&self, surface: &wgpu::Surface<'_>) -> anyhow::Result<()> {
+        self.with_context(|ctx| ctx.check_compatible_with_surface(surface))
+            .unwrap_or(Ok(()))
+    }
+
+    /// Initialise the `WgpuContext` if it has not been created yet, using the
+    /// stored configuration. If the context already exists this is a no-op.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn ensure_initialized(
+        &self,
+        instance: wgpu::Instance,
+        surface: &wgpu::Surface<'_>,
+        config: &WgpuSurfaceConfig,
+        compositor_gpu: Option<CompositorGpuHint>,
+    ) -> anyhow::Result<()> {
+        let mut inner = self.inner.borrow_mut();
+        if inner.context.is_none() {
+            let wgpu_ctx = WgpuContext::new_with_options(
+                instance,
+                surface,
+                config,
+                compositor_gpu,
+                false,
+                &inner.config,
+            )?;
+            inner.context = Some(wgpu_ctx);
+        }
+        Ok(())
+    }
+
+    /// Replace the current `WgpuContext` with a freshly-created one, using the
+    /// stored configuration.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn replace_context(
+        &self,
+        instance: wgpu::Instance,
+        surface: &wgpu::Surface<'_>,
+        config: &WgpuSurfaceConfig,
+        compositor_gpu: Option<CompositorGpuHint>,
+        reject_software: bool,
+    ) -> anyhow::Result<()> {
+        let mut inner = self.inner.borrow_mut();
+        let new_context = WgpuContext::new_with_options(
+            instance,
+            surface,
+            config,
+            compositor_gpu,
+            reject_software,
+            &inner.config,
+        )?;
+        inner.context = Some(new_context);
+        Ok(())
+    }
+
+    /// Drop the current `WgpuContext`, if any.
+    pub(crate) fn clear_context(&self) {
+        self.inner.borrow_mut().context.take();
+    }
+
+    /// The configuration this handle will use to initialise its device.
+    pub(crate) fn config(&self) -> GpuContextConfig {
+        self.inner.borrow().config.clone()
+    }
+
+    /// Initialise the `WgpuContext` headlessly (no display surface) if it has
+    /// not been created yet, using the stored configuration. Returns the
+    /// context and a render-target format suitable for offscreen rendering.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn ensure_initialized_headless(
+        &self,
+        instance: Option<wgpu::Instance>,
+    ) -> anyhow::Result<(WgpuContext, wgpu::TextureFormat)> {
+        let mut inner = self.inner.borrow_mut();
+        if let Some(context) = inner.context.as_ref()
+            && !context.device_lost()
+        {
+            let format = WgpuContext::headless_target_format(&context.adapter)
+                .ok_or_else(|| anyhow::anyhow!("no supported headless render target format"))?;
+            return Ok((context.clone(), format));
+        }
+        let (context, format) = WgpuContext::create_headless_with_config(instance, &inner.config)?;
+        inner.context = Some(context.clone());
+        Ok((context, format))
+    }
+}
+
 /// Errors reported by wgpu's device-wide callbacks.
 ///
 /// A device has exactly one lost callback and one uncaptured-error callback, so this
@@ -136,7 +348,14 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
     ) -> anyhow::Result<Self> {
-        Self::new_with_options(instance, surface, config, compositor_gpu, false)
+        Self::new_with_options(
+            instance,
+            surface,
+            config,
+            compositor_gpu,
+            false,
+            &GpuContextConfig::default(),
+        )
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -146,7 +365,14 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
     ) -> anyhow::Result<Self> {
-        Self::new_with_options(instance, surface, config, compositor_gpu, true)
+        Self::new_with_options(
+            instance,
+            surface,
+            config,
+            compositor_gpu,
+            true,
+            &GpuContextConfig::default(),
+        )
     }
 
     /// Creates a `WgpuContext` from externally-initialized wgpu resources.
@@ -192,6 +418,7 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<CompositorGpuHint>,
         reject_software: bool,
+        gpu_config: &GpuContextConfig,
     ) -> anyhow::Result<Self> {
         let device_id_filter = Self::device_id_filter();
 
@@ -205,6 +432,7 @@ impl WgpuContext {
                 config,
                 compositor_gpu.as_ref(),
                 reject_software,
+                gpu_config,
             ))?;
 
         Ok(Self::from_native_adapter_and_device(
@@ -234,17 +462,17 @@ impl WgpuContext {
         {
             return Ok((context.clone(), *format));
         }
-        let created = Self::create_headless()?;
+        let created = Self::create_headless_with_config(None, &GpuContextConfig::default())?;
         *headless = Some(created.clone());
         Ok(created)
     }
 
-    #[cfg(all(
-        not(target_family = "wasm"),
-        any(test, feature = "bench-support", feature = "test-support")
-    ))]
-    fn create_headless() -> anyhow::Result<(Self, wgpu::TextureFormat)> {
-        let instance = Self::instance(None);
+    #[cfg(not(target_family = "wasm"))]
+    fn create_headless_with_config(
+        instance: Option<wgpu::Instance>,
+        gpu_config: &GpuContextConfig,
+    ) -> anyhow::Result<(Self, wgpu::TextureFormat)> {
+        let instance = instance.unwrap_or_else(|| Self::instance(None));
         let device_id_filter = Self::device_id_filter();
         let (adapter, device, queue, dual_source_blending, color_texture_format, target_format) =
             gpui::block_on(async {
@@ -261,7 +489,7 @@ impl WgpuContext {
                         continue;
                     };
 
-                    match Self::create_device(&adapter).await {
+                    match Self::create_device(&adapter, gpu_config).await {
                         Ok((device, queue, dual_source_blending, color_texture_format)) => {
                             #[cfg(feature = "bench-support")]
                             if adapter_info.device_type == wgpu::DeviceType::Cpu {
@@ -305,16 +533,15 @@ impl WgpuContext {
         ))
     }
 
-    #[cfg(all(
-        not(target_family = "wasm"),
-        any(test, feature = "bench-support", feature = "test-support")
-    ))]
+    #[cfg(not(target_family = "wasm"))]
     /// Both candidates are 8-bit RGBA-ordered or BGRA-ordered formats: headless readback
     /// copies rows as 4 bytes per pixel and only swizzles, so no other formats may be added
-    /// here without updating it.
+    /// here without updating it. `TEXTURE_BINDING` is required so a texture window's
+    /// target can be sampled by its host.
     fn headless_target_format(adapter: &wgpu::Adapter) -> Option<wgpu::TextureFormat> {
-        let required_usages =
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let required_usages = wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::TEXTURE_BINDING;
         [
             wgpu::TextureFormat::Rgba8Unorm,
             wgpu::TextureFormat::Bgra8Unorm,
@@ -448,7 +675,7 @@ impl WgpuContext {
         };
 
         let (device, queue, dual_source_blending, color_texture_format) =
-            Self::create_device(&adapter).await?;
+            Self::create_device(&adapter, &GpuContextConfig::default()).await?;
         let errors = DeviceErrorState::install(&device);
         log::info!(
             "Browser graphics initialized: requested={preference:?}, selected={backend:?}, \
@@ -476,6 +703,7 @@ impl WgpuContext {
     /// Returns `(device, queue, dual_source_blending, color_texture_format)`.
     pub async fn create_device(
         adapter: &wgpu::Adapter,
+        gpu_config: &GpuContextConfig,
     ) -> anyhow::Result<(wgpu::Device, wgpu::Queue, bool, TextureFormat)> {
         let dual_source_blending = adapter
             .features()
@@ -496,6 +724,10 @@ impl WgpuContext {
                 Subpixel text antialiasing will be disabled."
             );
         }
+        if gpu_config.all_adapter_features {
+            required_features |= adapter.features();
+        }
+        required_features |= gpu_config.additional_features.unwrap_or_default();
 
         let color_atlas_texture_format = Self::select_color_texture_format(adapter)?;
         let base_limits = if Self::requires_texture_instance_data(adapter) {
@@ -567,6 +799,7 @@ impl WgpuContext {
         config: &WgpuSurfaceConfig,
         compositor_gpu: Option<&CompositorGpuHint>,
         reject_software: bool,
+        gpu_config: &GpuContextConfig,
     ) -> anyhow::Result<(
         wgpu::Adapter,
         wgpu::Device,
@@ -615,7 +848,7 @@ impl WgpuContext {
 
             log::info!("Testing adapter: {} ({:?})...", info.name, info.backend);
 
-            match Self::try_adapter_with_surface(&adapter, surface, config).await {
+            match Self::try_adapter_with_surface(&adapter, surface, config, gpu_config).await {
                 Ok((device, queue, dual_source_blending, color_atlas_texture_format)) => {
                     log::info!(
                         "Selected GPU (passed configuration test): {} ({:?})",
@@ -704,6 +937,7 @@ impl WgpuContext {
         adapter: &wgpu::Adapter,
         surface: &wgpu::Surface<'_>,
         config: &WgpuSurfaceConfig,
+        gpu_config: &GpuContextConfig,
     ) -> anyhow::Result<(wgpu::Device, wgpu::Queue, bool, TextureFormat)> {
         let caps = surface.get_capabilities(adapter);
         if caps.formats.is_empty() {
@@ -714,7 +948,7 @@ impl WgpuContext {
         }
 
         let (device, queue, dual_source_blending, color_atlas_texture_format) =
-            Self::create_device(adapter).await?;
+            Self::create_device(adapter, gpu_config).await?;
         // Test with the configuration the renderer will use, so that it doesn't need to
         // configure the surface a second time.
         let (surface_config, _, _) =

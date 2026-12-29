@@ -2,7 +2,8 @@ use anyhow::{Context as _, Result};
 use etagere::{AtlasAllocator, size2};
 use gpui::{
     AtlasBackend, AtlasInvalidationFlag, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind,
-    AtlasTextureList, AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size, TileId,
+    AtlasTextureList, AtlasTile, Bounds, DevicePixels, ExternalTexture, ExternalTextureId,
+    PlatformAtlas, Point, Size, TileId,
 };
 use gpui_util::collections::FxHashMap;
 use parking_lot::Mutex;
@@ -73,8 +74,92 @@ struct WgpuAtlasTextures {
     next_texture_generation: u64,
     dropped_textures: bool,
     dropped_texture_count: u64,
+    external: ExternalTextures,
     #[cfg(not(target_family = "wasm"))]
     reclaim_poll: Arc<Mutex<ReclaimPollState>>,
+}
+
+/// Texture ids with this bit set index [`ExternalTextures`] instead of the
+/// atlas's own polychrome textures.
+const EXTERNAL_TEXTURE_BIT: u32 = 1 << 31;
+
+/// Textures owned elsewhere (texture window targets) exposed as whole-texture
+/// polychrome tiles. Entries hold a view, which keeps the texture alive for
+/// as long as it is registered.
+#[derive(Default)]
+struct ExternalTextures {
+    slots: Vec<Option<ExternalAtlasTexture>>,
+    free_slots: Vec<usize>,
+    slot_by_id: FxHashMap<ExternalTextureId, usize>,
+    next_generation: u64,
+}
+
+struct ExternalAtlasTexture {
+    view: wgpu::TextureView,
+    tile: AtlasTile,
+    generation: u64,
+}
+
+impl ExternalTextures {
+    fn register(&mut self, texture: &ExternalTexture) -> Result<AtlasTile> {
+        if let Some(&slot) = self.slot_by_id.get(&texture.id) {
+            return self
+                .slots
+                .get(slot)
+                .and_then(|entry| entry.as_ref())
+                .map(|entry| entry.tile)
+                .context("external texture slot is empty");
+        }
+        let view = texture
+            .handle
+            .downcast_ref::<wgpu::TextureView>()
+            .context("external texture handle is not a wgpu texture view")?
+            .clone();
+        let slot = self.free_slots.pop().unwrap_or(self.slots.len());
+        anyhow::ensure!(
+            (slot as u32) & EXTERNAL_TEXTURE_BIT == 0,
+            "too many external textures"
+        );
+        let tile = AtlasTile {
+            texture_id: AtlasTextureId {
+                index: slot as u32 | EXTERNAL_TEXTURE_BIT,
+                kind: AtlasTextureKind::Polychrome,
+            },
+            tile_id: TileId(0),
+            padding: 0,
+            bounds: Bounds {
+                origin: Point::default(),
+                size: texture.size,
+            },
+        };
+        self.next_generation += 1;
+        let entry = Some(ExternalAtlasTexture {
+            view,
+            tile,
+            generation: self.next_generation,
+        });
+        if slot == self.slots.len() {
+            self.slots.push(entry);
+        } else {
+            self.slots[slot] = entry;
+        }
+        self.slot_by_id.insert(texture.id, slot);
+        Ok(tile)
+    }
+
+    fn remove(&mut self, id: ExternalTextureId) {
+        if let Some(slot) = self.slot_by_id.remove(&id)
+            && let Some(entry) = self.slots.get_mut(slot)
+        {
+            *entry = None;
+            self.free_slots.push(slot);
+        }
+    }
+
+    fn texture(&self, id: AtlasTextureId) -> Option<&ExternalAtlasTexture> {
+        let slot = (id.index & !EXTERNAL_TEXTURE_BIT) as usize;
+        self.slots.get(slot)?.as_ref()
+    }
 }
 
 pub struct WgpuTextureInfo {
@@ -100,6 +185,7 @@ impl WgpuAtlas {
             next_texture_generation: 0,
             dropped_textures: false,
             dropped_texture_count: 0,
+            external: ExternalTextures::default(),
             #[cfg(not(target_family = "wasm"))]
             reclaim_poll: Arc::new(Mutex::new(ReclaimPollState::default())),
         });
@@ -235,6 +321,13 @@ impl WgpuAtlas {
     /// those sprites rather than assume the texture exists.
     pub fn get_texture_info(&self, id: AtlasTextureId) -> Option<WgpuTextureInfo> {
         let lock = self.state.lock();
+        if id.index & EXTERNAL_TEXTURE_BIT != 0 {
+            let external = lock.backend.external.texture(id)?;
+            return Some(WgpuTextureInfo {
+                view: external.view.clone(),
+                generation: external.generation,
+            });
+        }
         let texture = lock.backend.storage.get(id)?;
         Some(WgpuTextureInfo {
             view: texture.view.clone(),
@@ -249,6 +342,8 @@ impl WgpuAtlas {
             textures.dropped_textures |= textures.storage.has_live_textures();
             textures.storage = WgpuAtlasStorage::default();
             textures.pending_uploads.clear();
+            // Owners re-register on their next paint, like images re-upload.
+            textures.external = ExternalTextures::default();
         });
     }
 
@@ -262,6 +357,7 @@ impl WgpuAtlas {
             textures.storage = WgpuAtlasStorage::default();
             textures.pending_uploads.clear();
             textures.dropped_textures = false;
+            textures.external = ExternalTextures::default();
             #[cfg(not(target_family = "wasm"))]
             {
                 textures.reclaim_poll.lock().stopped = true;
@@ -278,6 +374,14 @@ impl PlatformAtlas for WgpuAtlas {
         build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
     ) -> Result<Option<AtlasTile>> {
         self.state.lock().get_or_insert_with(key, build)
+    }
+
+    fn register_external_texture(&self, texture: &ExternalTexture) -> Result<AtlasTile> {
+        self.state.lock().backend.external.register(texture)
+    }
+
+    fn remove_external_texture(&self, id: ExternalTextureId) {
+        self.state.lock().backend.external.remove(id);
     }
 
     fn remove(&self, key: &AtlasKey) {

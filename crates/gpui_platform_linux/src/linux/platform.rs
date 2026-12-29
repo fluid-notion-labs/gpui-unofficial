@@ -35,8 +35,8 @@ use gpui::{
     Action, ActivityGuard, AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle,
     ForegroundExecutor, GraphicalEnvironment, Keymap, Menu, MenuItem, OwnedMenu, PathPromptOptions,
     Platform, PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
-    PlatformWindow, PowerMode, Result, RunnableVariant, Task, ThermalState, WindowAppearance,
-    WindowButtonLayout, WindowParams, WindowingModes, WindowingRequest,
+    PlatformWindow, PowerMode, Result, RunnableVariant, Task, TextureWindowOptions, ThermalState,
+    WindowAppearance, WindowButtonLayout, WindowParams, WindowingModes, WindowingRequest,
 };
 #[cfg(any(feature = "wayland", feature = "x11"))]
 use gpui::{Pixels, Point, px};
@@ -344,7 +344,7 @@ impl LinuxPlatform {
             connection: RefCell::new(DisplayConnection::Headless(HeadlessConnection::new())),
             allowed_modes,
             #[cfg(any(feature = "wayland", feature = "x11"))]
-            gpu_context: Rc::new(RefCell::new(None)),
+            gpu_context: gpui_renderer_wgpu::GpuContext::new(Default::default()),
             initial_windowing: RefCell::new(None),
             startup_environment: RefCell::new(Some(startup)),
             pending_mode: RefCell::new(None),
@@ -827,6 +827,16 @@ impl Platform for LinuxPlatform {
         options: WindowParams,
     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
         self.connection.borrow().open_window(handle, options)
+    }
+
+    fn open_texture_window(
+        &self,
+        handle: AnyWindowHandle,
+        options: TextureWindowOptions,
+    ) -> anyhow::Result<Box<dyn PlatformWindow>> {
+        self.connection
+            .borrow()
+            .open_texture_window(handle, options)
     }
 
     fn open_url(&self, url: &str) {

@@ -1413,7 +1413,7 @@ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
 
 struct PolychromeSprite {
     order: u32,
-    pad: u32,
+    flags: u32,
     tile: AtlasTile,
     grayscale: u32,
     opacity: f32,
@@ -1421,6 +1421,8 @@ struct PolychromeSprite {
     content_mask: Bounds,
     corner_radii: Corners,
 }
+
+const POLY_SPRITE_PREMULTIPLIED: u32 = 1u;
 
 
 struct PolySpriteVarying {
@@ -1439,7 +1441,7 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
     let clipped = clip_to_mask(unit_vertex, sprite.bounds, sprite.content_mask);
     out.position = to_device_position_impl(clipped.position);
     out.tile_position = to_tile_position(clipped.unit_vertex, sprite.tile);
-    let simple = !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u;
+    let simple = !has_rounded_corners(sprite.corner_radii) && sprite.grayscale == 0u && sprite.flags == 0u;
     out.sprite_id = instance_id | select(0u, SIMPLE_PRIMITIVE_FLAG, simple);
     out.opacity = sprite.opacity;
     return out;
@@ -1453,6 +1455,12 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
     }
 
     let sprite = load_poly_sprite(input.sprite_id);
+    // A premultiplied tile (a texture window's render target) is brought back
+    // to straight alpha so blend_color applies exactly one multiplication,
+    // whichever mode the target uses.
+    if ((sprite.flags & POLY_SPRITE_PREMULTIPLIED) != 0u && color.a > 0.0) {
+        color = vec4<f32>(color.rgb / color.a, color.a);
+    }
     if (sprite.grayscale != 0u) {
         color = vec4<f32>(vec3<f32>(dot(color.rgb, GRAYSCALE_FACTORS)), color.a);
     }

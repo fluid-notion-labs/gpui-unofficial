@@ -15,9 +15,6 @@
 //! a real integration it would be the output of another renderer (bevy,
 //! video decoder) living on the same device.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use gpui::{
     App, Application, Bounds, Context, DevicePixels, Render, Size, SurfaceSource, Window,
     WindowBounds, WindowOptions, div, prelude::*, px, rgb, size, surface,
@@ -92,7 +89,7 @@ fn main() {
     let _ = env_logger::try_init();
 
     // Empty handle: the first window's renderer fills it.
-    let gpu_context: GpuContext = Rc::new(RefCell::new(None));
+    let gpu_context = GpuContext::new(Default::default());
     let platform = gpui_platform_linux::current_platform_with_gpu(gpu_context.clone());
 
     Application::with_platform(platform).run(move |cx: &mut App| {
@@ -113,11 +110,9 @@ fn main() {
 
             // The renderer created the shared context during open_window; now
             // produce the demo texture on the same device and hand it over.
-            let (device, queue) = {
-                let ctx = gpu_context.borrow();
-                let ctx = ctx.as_ref().expect("renderer must fill the shared context");
-                (ctx.device.clone(), ctx.queue.clone())
-            };
+            let (device, queue) = gpu_context
+                .with_context(|ctx| (ctx.device.clone(), ctx.queue.clone()))
+                .expect("renderer must fill the shared context");
             let texture_view = create_demo_texture(&device, &queue);
 
             handle.update(cx, |window: &mut DemoWindow, _window, _cx| {

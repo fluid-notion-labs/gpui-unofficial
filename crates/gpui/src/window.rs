@@ -11,21 +11,22 @@ use crate::{
     AsyncWindowContext, AtlasKey, AtlasTextureId, AtlasTile, AvailableSpace, Background,
     BorderStyle, Bounds, BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle,
     Decorations, DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId,
-    Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId,
-    GlyphId, GpuSpecs, Hsla, ImageId, InputHandler, InputPreference, IsZero, KeyBinding,
-    KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex,
-    Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
-    MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas, PlatformDisplay,
-    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority,
-    PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage, RenderImageParams,
-    RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X,
-    SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimation,
-    SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription, SurfaceSource,
-    SystemWindowTab, SystemWindowTabController, TabStopMap, Task, TextInputConfiguration,
-    TextInputStateChange, TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState,
-    TransformationMatrix, Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance,
-    WindowBounds, WindowControls, WindowDecorations, WindowInsets, WindowOptions, WindowParams,
-    WindowTextSystem, WindowVisibility, point, prelude::*, px, rems, size, transparent_black,
+    Edges, Effect, Entity, EntityId, EventEmitter, ExternalTextureId, FileDropEvent, FontId,
+    Global, GlobalElementId, GlyphId, GpuSpecs, Hsla, ImageId, InputHandler, InputPreference,
+    IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId,
+    LineLayoutIndex, Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent,
+    MouseMoveEvent, MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas,
+    PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite,
+    Priority, PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage,
+    RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
+    SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size,
+    SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription,
+    SurfaceSource, SystemWindowTab, SystemWindowTabController, TabStopMap, Task,
+    TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextStyle,
+    TextStyleRefinement, TextureWindowOptions, ThermalState, TransformationMatrix, Underline,
+    UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControls,
+    WindowDecorations, WindowInsets, WindowOptions, WindowParams, WindowTextSystem,
+    WindowVisibility, point, prelude::*, px, rems, size, transparent_black,
 };
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
@@ -1506,6 +1507,57 @@ impl WindowGlyphCache {
     }
 }
 
+/// How a [`Window`] is backed: by a compositor surface, or by an offscreen
+/// texture that other windows composite.
+pub(crate) enum WindowInit {
+    Surface(WindowOptions),
+    Texture(TextureWindowOptions),
+}
+
+/// A window that composites a texture window, recorded when it paints the
+/// texture so the texture's invalidations can wake it.
+#[derive(Clone)]
+struct TextureHost {
+    handle: AnyWindowHandle,
+    invalidator: WindowInvalidator,
+}
+
+/// State that only texture windows carry.
+struct TextureWindowState {
+    /// Shared with the invalidator's waker: a dirty texture window wakes
+    /// every host that composites it instead of a platform frame source.
+    hosts: Rc<RefCell<Vec<TextureHost>>>,
+    /// Set by [`Window::resize`]; consumed before the next draw so bounds
+    /// observers run with an `App` in hand.
+    bounds_changed_pending: bool,
+    /// The render target hosts last saw; a different id after a draw means
+    /// the target was recreated and hosts must re-register it.
+    presented_texture: Option<ExternalTextureId>,
+}
+
+/// Outcome of one frame-loop step for a texture window.
+#[derive(Default, Clone, Copy)]
+struct TextureFrameStep {
+    redrawn: bool,
+    /// The render target was recreated, so tiles registered for the old
+    /// texture are stale and painters must run again.
+    texture_recreated: bool,
+    /// The window is dirty again or has next-frame callbacks, so its hosts
+    /// must request another frame on its behalf.
+    need_frame: bool,
+}
+
+/// A texture window painted by this window, recorded by
+/// [`Window::paint_texture_window`].
+struct TextureChild {
+    handle: AnyWindowHandle,
+    /// Views that painted the texture; marked dirty when the texture is
+    /// recreated so their cached paint is not replayed with a stale tile.
+    painters: SmallVec<[EntityId; 1]>,
+    /// The child texture registered with this window's atlas.
+    registered_texture: Option<ExternalTextureId>,
+}
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -1605,6 +1657,8 @@ pub struct Window {
     #[cfg(feature = "profiler")]
     debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay,
     pub(crate) a11y: A11y,
+    texture: Option<TextureWindowState>,
+    texture_children: Vec<TextureChild>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1922,11 +1976,23 @@ fn default_bounds(
 }
 
 impl Window {
-    pub(crate) fn new(
-        handle: AnyWindowHandle,
-        options: WindowOptions,
-        cx: &mut App,
-    ) -> Result<Self> {
+    pub(crate) fn new(handle: AnyWindowHandle, init: WindowInit, cx: &mut App) -> Result<Self> {
+        let (options, texture) = match init {
+            WindowInit::Surface(options) => (options, None),
+            WindowInit::Texture(texture_options) => {
+                let options = WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds {
+                        origin: Point::default(),
+                        size: texture_options.size,
+                    })),
+                    focus: false,
+                    show: false,
+                    window_background: texture_options.window_background,
+                    ..WindowOptions::default()
+                };
+                (options, Some(texture_options))
+            }
+        };
         let WindowOptions {
             window_bounds,
             titlebar,
@@ -1979,33 +2045,39 @@ impl Window {
                 .map(Window::window_bounds);
             default_bounds(active_window_bounds, display.as_deref())
         });
-        let mut platform_window = cx.platform.open_window(
-            handle,
-            WindowParams {
-                bounds: window_bounds.get_bounds(),
-                titlebar,
-                kind,
-                is_movable,
-                app_owns_titlebar_drag,
-                is_resizable,
-                is_minimizable,
-                focus,
-                show,
-                display_id,
-                window_min_size,
-                app_id: app_id.clone(),
-                icon,
-                #[cfg(target_os = "macos")]
-                tabbing_identifier,
-                #[cfg(target_os = "macos")]
-                use_display_p3,
-            },
-        )?;
+        let is_texture = texture.is_some();
+        let mut platform_window = match texture {
+            Some(texture_options) => cx.platform.open_texture_window(handle, texture_options)?,
+            None => cx.platform.open_window(
+                handle,
+                WindowParams {
+                    bounds: window_bounds.get_bounds(),
+                    titlebar,
+                    kind,
+                    is_movable,
+                    app_owns_titlebar_drag,
+                    is_resizable,
+                    is_minimizable,
+                    focus,
+                    show,
+                    display_id,
+                    window_min_size,
+                    app_id: app_id.clone(),
+                    icon,
+                    #[cfg(target_os = "macos")]
+                    tabbing_identifier,
+                    #[cfg(target_os = "macos")]
+                    use_display_p3,
+                },
+            )?,
+        };
 
-        let tab_bar_visible = platform_window.tab_bar_visible();
-        SystemWindowTabController::init_visible(cx, tab_bar_visible);
-        if let Some(tabs) = platform_window.tabbed_windows() {
-            SystemWindowTabController::add_tab(cx, handle.window_id(), tabs);
+        if !is_texture {
+            let tab_bar_visible = platform_window.tab_bar_visible();
+            SystemWindowTabController::init_visible(cx, tab_bar_visible);
+            if let Some(tabs) = platform_window.tabbed_windows() {
+                SystemWindowTabController::add_tab(cx, handle.window_id(), tabs);
+            }
         }
 
         let display_id = platform_window.display().map(|display| display.id());
@@ -2028,8 +2100,10 @@ impl Window {
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
         let input_rate_tracker = Rc::new(RefCell::new(InputRateTracker::default()));
 
-        platform_window
-            .request_decorations(window_decorations.unwrap_or(WindowDecorations::Server));
+        if !is_texture {
+            platform_window
+                .request_decorations(window_decorations.unwrap_or(WindowDecorations::Server));
+        }
         platform_window.set_background_appearance(window_background);
 
         match window_bounds {
@@ -2038,7 +2112,9 @@ impl Window {
             WindowBounds::Windowed(_) => {}
         }
 
-        let accessibility_force_disabled = cx.accessibility_force_disabled;
+        // Texture windows are not visible to assistive technology; their host
+        // window's tree is what gets exposed.
+        let accessibility_force_disabled = cx.accessibility_force_disabled || is_texture;
         let a11y_active_flag = Arc::new(AtomicBool::new(false));
 
         #[cfg(not(target_family = "wasm"))]
@@ -2347,6 +2423,16 @@ impl Window {
                         .log_err();
                 }
 
+                // Children that still want a frame afterwards (an animation
+                // scheduled a next-frame callback, or a draw re-dirtied them)
+                // have no frame source of their own; this window's is theirs.
+                let texture_children_need_frame = handle
+                    .update(&mut cx, |_, window, cx| {
+                        window.draw_texture_children(force_render, cx)
+                    })
+                    .log_err()
+                    .unwrap_or(false);
+
                 let should_draw = invalidator.is_dirty() || force_render;
                 let needs_present = request_frame_options.require_presentation
                     || needs_present.get()
@@ -2395,6 +2481,7 @@ impl Window {
                         if window.invalidator.is_dirty()
                             || !window.next_frame_callbacks.borrow().is_empty()
                             || window.scene_animation_interval.get().is_some()
+                            || texture_children_need_frame
                         {
                             window.platform_window.schedule_frame();
                         }
@@ -2415,6 +2502,7 @@ impl Window {
                 if invalidator.is_dirty()
                     || !next_frame_callbacks.borrow().is_empty()
                     || scene_animation_interval.get().is_some()
+                    || texture_children_need_frame
                 {
                     invalidator.wake_platform();
                 }
@@ -2428,7 +2516,43 @@ impl Window {
                 }
             }
         }));
-        invalidator.set_platform_waker(platform_window.frame_waker());
+        let texture_state = if is_texture {
+            let hosts: Rc<RefCell<Vec<TextureHost>>> = Rc::default();
+            invalidator.set_platform_waker(Some(Rc::new({
+                let hosts = hosts.clone();
+                move || {
+                    // Clone out of the borrow: a host's waker may dirty a
+                    // further host, which would re-enter this list if that
+                    // host is also a texture window painted by this one.
+                    let hosts = hosts.borrow().clone();
+                    for host in hosts {
+                        host.invalidator.set_dirty(true);
+                    }
+                }
+            })));
+            Some(TextureWindowState {
+                hosts,
+                bounds_changed_pending: false,
+                presented_texture: None,
+            })
+        } else {
+            invalidator.set_platform_waker(platform_window.frame_waker());
+            // Texture windows resize synchronously from `Window::resize`,
+            // which is always called with the window off the `App` and so
+            // could not be updated from this callback.
+            platform_window.on_resize(Box::new({
+                let mut cx = cx.to_async();
+                move |_, _| {
+                    handle
+                        .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
+                        .with_context(|| {
+                            format!("handling resize for window {:?}", handle.window_id())
+                        })
+                        .log_err();
+                }
+            }));
+            None
+        };
         platform_window.on_visual_viewport_changed(Box::new({
             let mut cx = cx.to_async();
             move || {
@@ -2451,15 +2575,6 @@ impl Window {
                     .with_context(|| {
                         format!("handling insets change for window {:?}", handle.window_id())
                     })
-                    .log_err();
-            }
-        }));
-        platform_window.on_resize(Box::new({
-            let mut cx = cx.to_async();
-            move |_, _| {
-                handle
-                    .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
-                    .with_context(|| format!("handling resize for window {:?}", handle.window_id()))
                     .log_err();
             }
         }));
@@ -2804,6 +2919,8 @@ impl Window {
             inspector: None,
             #[cfg(feature = "profiler")]
             debug_frame_overlay: crate::debug_overlay::DebugFrameOverlay::new(),
+            texture: texture_state,
+            texture_children: Vec::new(),
             a11y: A11y::new(
                 a11y_active_flag,
                 accessibility_force_disabled,
@@ -3575,8 +3692,305 @@ impl Window {
     }
 
     /// Set the content size of the window.
+    ///
+    /// For a texture window this takes effect immediately: the viewport is
+    /// updated, the window is marked dirty, and bounds observers run before
+    /// its next draw.
     pub fn resize(&mut self, size: Size<Pixels>) {
+        if self.texture.is_some() && self.viewport_size == size {
+            return;
+        }
         self.platform_window.resize(size);
+        if let Some(texture) = &mut self.texture {
+            self.viewport_size = self.platform_window.content_size();
+            self.scale_factor = self.platform_window.scale_factor();
+            texture.bounds_changed_pending = true;
+            self.refresh();
+        }
+    }
+
+    /// Lays out the root view in `available_space` without painting, and
+    /// returns the size it settles on. Nothing about the window changes
+    /// except that its next draw re-renders every view, since measuring
+    /// disturbs cached element state.
+    ///
+    /// The main use is sizing a texture window to its content: measure at
+    /// `Definite(width) × MinContent`, then [`Window::resize`] to the result.
+    pub fn measure_root(
+        &mut self,
+        available_space: Size<AvailableSpace>,
+        cx: &mut App,
+    ) -> Size<Pixels> {
+        let Some(root) = self.root.clone() else {
+            return Size::default();
+        };
+        let arena_scope = ElementArenaScope::enter(&cx.element_arena);
+        self.invalidator.set_phase(DrawPhase::Prepaint);
+        // Bypass the view cache so a cached layout at another size is not
+        // returned as the measurement.
+        let refreshing = mem::replace(&mut self.refreshing, true);
+        let mut root = root.into_any_element();
+        let size = root.layout_as_root(available_space, self, cx);
+        drop(root);
+        self.refreshing = refreshing;
+        if let Some(layout_engine) = self.layout_engine.as_mut() {
+            layout_engine.clear();
+        }
+        self.next_frame.clear();
+        self.invalidator.set_phase(DrawPhase::None);
+        self.refresh();
+        arena_scope.exit(&cx.element_arena).clear(cx);
+        size
+    }
+
+    /// Whether this window renders into a texture instead of a compositor
+    /// surface. See [`App::open_texture_window`].
+    pub fn is_texture_window(&self) -> bool {
+        self.texture.is_some()
+    }
+
+    /// Marks a texture window as (in)active, the way a compositor would for a
+    /// real window: activation observers run and the window redraws with its
+    /// active styling. Hosts call this when they decide which texture window
+    /// owns the keyboard, since keyboard events are only meaningful to an
+    /// active window.
+    pub fn set_texture_active(&mut self, active: bool, cx: &mut App) {
+        debug_assert!(
+            self.texture.is_some(),
+            "set_texture_active called on a window with a compositor surface"
+        );
+        if self.active.get() == active {
+            return;
+        }
+        self.active.set(active);
+        self.activation_observers
+            .clone()
+            .retain(|callback| callback(self, cx));
+        self.refresh();
+    }
+
+    /// Composites the most recent frame of a texture window into `bounds`,
+    /// scaling it to fit, by sampling the child's render target directly.
+    /// Painting attaches the child to this window: this window's frame loop
+    /// draws the child when it is dirty, and the child's invalidations wake
+    /// this window. Input is not forwarded; hosts remap events into the
+    /// child's space and call [`Window::dispatch_event`].
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_texture_window(
+        &mut self,
+        child: &AnyWindowHandle,
+        bounds: Bounds<Pixels>,
+        cx: &mut App,
+    ) {
+        self.invalidator.debug_assert_paint();
+        debug_assert!(
+            *child != self.handle,
+            "a window cannot paint itself as a texture"
+        );
+
+        let host = TextureHost {
+            handle: self.handle,
+            invalidator: self.invalidator.clone(),
+        };
+        let texture = child.update(cx, |_, child_window, _| {
+            let Some(texture) = &mut child_window.texture else {
+                anyhow::bail!("window is not a texture window");
+            };
+            if !texture
+                .hosts
+                .borrow()
+                .iter()
+                .any(|h| h.handle == host.handle)
+            {
+                texture.hosts.borrow_mut().push(host);
+            }
+            child_window
+                .platform_window
+                .external_texture()
+                .context("texture window has not rendered a frame yet")
+        });
+        let texture = match texture {
+            Ok(Ok(texture)) => texture,
+            Ok(Err(error)) | Err(error) => {
+                log::error!("failed to composite texture window: {error:#}");
+                return;
+            }
+        };
+        let tile = match self.sprite_atlas.register_external_texture(&texture) {
+            Ok(tile) => tile,
+            Err(error) => {
+                log::error!("failed to register texture window with the atlas: {error:#}");
+                return;
+            }
+        };
+
+        let painter = self.current_view();
+        let entry = match self
+            .texture_children
+            .iter_mut()
+            .find(|entry| entry.handle == *child)
+        {
+            Some(entry) => entry,
+            None => {
+                self.texture_children.push(TextureChild {
+                    handle: *child,
+                    painters: SmallVec::new(),
+                    registered_texture: None,
+                });
+                self.texture_children
+                    .last_mut()
+                    .expect("entry was just pushed")
+            }
+        };
+        if !entry.painters.contains(&painter) {
+            entry.painters.push(painter);
+        }
+        let previous = entry.registered_texture.replace(texture.id);
+        if let Some(previous) = previous.filter(|previous| *previous != texture.id) {
+            self.sprite_atlas.remove_external_texture(previous);
+        }
+
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        let opacity = self.element_opacity();
+        let flags = if texture.premultiplied_alpha {
+            crate::POLYCHROME_SPRITE_PREMULTIPLIED
+        } else {
+            0
+        };
+        self.next_frame.scene.insert_primitive(PolychromeSprite {
+            order: 0,
+            flags,
+            grayscale: false.into(),
+            opacity,
+            bounds,
+            content_mask,
+            corner_radii: Corners::default(),
+            tile,
+        });
+    }
+
+    /// Draws every texture window this window paints, deepest first, so each
+    /// frame composites children that are already up to date. Children whose
+    /// texture changed have their painters marked dirty here, which is what
+    /// makes the host's own draw re-upload the new frame.
+    ///
+    /// Returns whether any child still wants a frame afterwards. Runs from
+    /// the frame loop before the host draws, never from inside a draw:
+    /// nested draws would share the element arena.
+    pub(crate) fn draw_texture_children(&mut self, force_render: bool, cx: &mut App) -> bool {
+        let mut visited = FxHashSet::default();
+        visited.insert(self.handle);
+        self.draw_texture_children_inner(force_render, &mut visited, cx)
+    }
+
+    fn draw_texture_children_inner(
+        &mut self,
+        force_render: bool,
+        visited: &mut FxHashSet<AnyWindowHandle>,
+        cx: &mut App,
+    ) -> bool {
+        let mut need_frame = false;
+        let mut index = 0;
+        while index < self.texture_children.len() {
+            let child = self.texture_children[index].handle;
+            if !visited.insert(child) {
+                debug_assert!(false, "texture windows form a cycle through {child:?}");
+                log::error!("texture windows form a cycle through {child:?}; skipping");
+                index += 1;
+                continue;
+            }
+            let step = child.update(cx, |_, child_window, cx| {
+                let descendants_need_frame =
+                    child_window.draw_texture_children_inner(force_render, visited, cx);
+                let step = child_window.draw_as_texture(force_render, cx);
+                TextureFrameStep {
+                    need_frame: step.need_frame || descendants_need_frame,
+                    ..step
+                }
+            });
+            match step {
+                Ok(step) => {
+                    if step.texture_recreated {
+                        for painter in self.texture_children[index].painters.clone() {
+                            self.mark_view_dirty(painter);
+                        }
+                    }
+                    // The sampled texture already holds the new frame; the
+                    // host only has to draw again to show it.
+                    if step.redrawn {
+                        self.invalidator.set_dirty(true);
+                    }
+                    need_frame |= step.need_frame;
+                    index += 1;
+                }
+                // The child was closed; forget it and its tile.
+                Err(_) => {
+                    let entry = self.texture_children.remove(index);
+                    if let Some(id) = entry.registered_texture {
+                        self.sprite_atlas.remove_external_texture(id);
+                    }
+                }
+            }
+        }
+        need_frame
+    }
+
+    /// One frame-loop step for a texture window.
+    fn draw_as_texture(&mut self, force_render: bool, cx: &mut App) -> TextureFrameStep {
+        let Some(texture) = &mut self.texture else {
+            log::error!("draw_as_texture called on a window with a compositor surface");
+            return TextureFrameStep::default();
+        };
+        texture
+            .hosts
+            .borrow_mut()
+            .retain(|host| cx.windows.contains_key(host.handle.id));
+
+        // `resize` already applied the new size and dirtied the window; only
+        // the observers were waiting for an `App`.
+        if mem::take(&mut texture.bounds_changed_pending) {
+            self.bounds_observers
+                .clone()
+                .retain(|callback| callback(self, cx));
+        }
+
+        let pending_next_frame_callbacks = self.next_frame_callbacks.take();
+        for callback in pending_next_frame_callbacks {
+            callback(self, cx);
+        }
+
+        let mut redrawn = false;
+        if self.invalidator.is_dirty() || force_render {
+            if force_render {
+                self.refresh();
+            }
+            let arena_clear_needed = self.draw(cx);
+            self.present();
+            arena_clear_needed.clear(cx);
+            redrawn = true;
+        } else if self.needs_present.get() {
+            // Drawn outside the frame loop (`Window::draw` is public, and
+            // test builds draw dirty windows eagerly): the frame exists but
+            // has not reached the texture yet.
+            self.present();
+            redrawn = true;
+        }
+        let mut texture_recreated = false;
+        if redrawn && let Some(texture) = &mut self.texture {
+            let current = self.platform_window.external_texture().map(|t| t.id);
+            texture_recreated = texture
+                .presented_texture
+                .is_some_and(|previous| current.is_some_and(|current| current != previous));
+            texture.presented_texture = current;
+        }
+        TextureFrameStep {
+            redrawn,
+            texture_recreated,
+            need_frame: self.invalidator.is_dirty()
+                || !self.next_frame_callbacks.borrow().is_empty(),
+        }
     }
 
     /// Returns whether or not the window is currently fullscreen
@@ -4381,7 +4795,7 @@ impl Window {
     }
 
     #[profiling::function]
-    fn present(&mut self) {
+    pub(crate) fn present(&mut self) {
         #[cfg(feature = "profiler")]
         let _foreground_turn = profiler::journal::foreground_turn();
         #[cfg(feature = "profiler")]
@@ -5803,7 +6217,7 @@ impl Window {
 
             self.next_frame.scene.insert_primitive(PolychromeSprite {
                 order: 0,
-                pad: 0,
+                flags: 0,
                 grayscale: false.into(),
                 bounds,
                 corner_radii: Default::default(),
@@ -6013,7 +6427,7 @@ impl Window {
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             order: 0,
-            pad: 0,
+            flags: 0,
             grayscale: grayscale.into(),
             bounds: visible_bounds_snapped,
             content_mask,
@@ -6615,6 +7029,18 @@ impl Window {
         cx.propagate_event = true;
         // Handlers may set this to true by calling `prevent_default`.
         self.default_prevented = false;
+
+        // No compositor reports hover to a texture window: the input a host
+        // forwards is the only signal.
+        if self.texture.is_some() {
+            match &event {
+                PlatformInput::MouseMove(_)
+                | PlatformInput::MouseDown(_)
+                | PlatformInput::Scroll(_) => self.hovered.set(true),
+                PlatformInput::MouseExited(_) => self.hovered.set(false),
+                _ => {}
+            }
+        }
 
         let event = match event {
             // Track the mouse position with our own state, since accessing the platform

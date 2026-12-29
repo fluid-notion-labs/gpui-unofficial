@@ -146,6 +146,28 @@ impl DisplayConnection {
         )
     }
 
+    /// Opens a texture window. Supported on Wayland and headless connections;
+    /// the X11 client has no implementation yet.
+    pub(crate) fn open_texture_window(
+        &self,
+        handle: AnyWindowHandle,
+        options: gpui::TextureWindowOptions,
+    ) -> anyhow::Result<Box<dyn PlatformWindow>> {
+        match self {
+            DisplayConnection::Headless(connection) => {
+                connection.open_texture_window(handle, options)
+            }
+            #[cfg(feature = "wayland")]
+            DisplayConnection::Wayland(connection) => {
+                connection.open_texture_window(handle, options)
+            }
+            #[cfg(feature = "x11")]
+            DisplayConnection::X11(_) => {
+                anyhow::bail!("texture windows are not supported by the x11 client")
+            }
+        }
+    }
+
     pub(crate) fn active_window(&self) -> Option<AnyWindowHandle> {
         dispatch!(self, connection => connection.active_window(), headless => None)
     }
