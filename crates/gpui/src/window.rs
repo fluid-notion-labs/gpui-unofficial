@@ -9336,17 +9336,17 @@ mod tests {
 
     use crate::executor::TaskExt as _;
     use crate::{
-        AnyWindowHandle, AppContext as _, AtlasKey, BackGestureEvent, BackGesturePhase, Bounds,
-        ContentMask, Context, Corners, CursorStyle, DevicePixels, DispatchPhase, DragMoveEvent,
-        Empty, Entity, ExternalDragPayload, ExternalPaths, FileDragPaths, FileDropEvent,
-        FocusHandle, FontId, GlyphId, InputEvent as _, InteractiveElement as _, IntoElement,
-        KeyDownEvent, Keystroke, LongPressEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-        MouseUpEvent, ParentElement, Pixels, PlatformAtlas as _, PlatformInput, Point, Render,
-        RenderGlyphParams, RenderImage, RenderSvgParams, RequestFrameOptions, ScaledPixels,
-        SharedString, StatefulInteractiveElement as _, Styled, TestAppContext, ThermalState,
-        TouchDragEvent, TouchEvent, TouchId, TouchPhase, Underline, UnderlineStyle, Window,
-        WindowAppearance, WindowBounds, WindowOptions, canvas, div, hsla, point,
-        prelude::FluentBuilder as _, px, size,
+        AnyWindowHandle, AppContext as _, AtlasKey, AvailableSpace, BackGestureEvent,
+        BackGesturePhase, Bounds, ContentMask, Context, Corners, CursorStyle, DevicePixels,
+        DispatchPhase, DragMoveEvent, Empty, Entity, ExternalDragPayload, ExternalPaths,
+        FileDragPaths, FileDropEvent, FocusHandle, FontId, GlyphId, InputEvent as _,
+        InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, LongPressEvent, MouseButton,
+        MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, PlatformAtlas as _,
+        PlatformInput, Point, Render, RenderGlyphParams, RenderImage, RenderSvgParams,
+        RequestFrameOptions, ScaledPixels, SharedString, StatefulInteractiveElement as _, Styled,
+        TestAppContext, TextureWindowOptions, ThermalState, TouchDragEvent, TouchEvent, TouchId,
+        TouchPhase, Underline, UnderlineStyle, Window, WindowAppearance, WindowBounds,
+        WindowOptions, canvas, div, hsla, point, prelude::FluentBuilder as _, px, size,
     };
 
     #[gpui::test]
@@ -10261,6 +10261,205 @@ mod tests {
             cache.resolve_glyph(params, &text_system, &atlas).unwrap();
         }
         assert!(cache.entries.len() <= super::MAX_GLYPH_CACHE_ENTRIES);
+    }
+
+    struct CountsRenders {
+        renders: Rc<Cell<usize>>,
+    }
+
+    impl Render for CountsRenders {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            div().size_full()
+        }
+    }
+
+    struct PaintsTextureWindow {
+        child: AnyWindowHandle,
+        renders: Rc<Cell<usize>>,
+    }
+
+    impl Render for PaintsTextureWindow {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            let child = self.child;
+            div().size_full().child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, cx| window.paint_texture_window(&child, bounds, cx),
+                )
+                .size_full(),
+            )
+        }
+    }
+
+    struct FixedHeightContent;
+
+    impl Render for FixedHeightContent {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().w_full().h(px(37.))
+        }
+    }
+
+    #[gpui::test]
+    fn test_measure_root_sizes_a_texture_window_to_its_content(cx: &mut TestAppContext) {
+        let child = cx
+            .update(|cx| {
+                cx.open_texture_window(
+                    TextureWindowOptions {
+                        size: size(px(100.), px(100.)),
+                        ..TextureWindowOptions::default()
+                    },
+                    |_, cx| cx.new(|_| FixedHeightContent),
+                )
+            })
+            .unwrap();
+        let child: AnyWindowHandle = child.into();
+        child
+            .update(cx, |_, window, cx| {
+                let measured = window.measure_root(
+                    size(
+                        AvailableSpace::Definite(px(80.)),
+                        AvailableSpace::MinContent,
+                    ),
+                    cx,
+                );
+                assert_eq!(measured, size(px(80.), px(37.)));
+                window.resize(measured);
+                assert_eq!(window.viewport_size(), measured);
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn test_texture_window_is_driven_by_its_host(cx: &mut TestAppContext) {
+        let child_renders = Rc::new(Cell::new(0));
+        let child = cx
+            .update(|cx| {
+                cx.open_texture_window(
+                    TextureWindowOptions {
+                        size: size(px(32.), px(32.)),
+                        ..TextureWindowOptions::default()
+                    },
+                    |_, cx| {
+                        cx.new(|_| CountsRenders {
+                            renders: child_renders.clone(),
+                        })
+                    },
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            child_renders.get(),
+            1,
+            "a texture window draws once on open"
+        );
+        child
+            .update(cx, |_, window, _| assert!(window.is_texture_window()))
+            .unwrap();
+
+        let host_renders = Rc::new(Cell::new(0));
+        let host = cx.add_window(|_, _| PaintsTextureWindow {
+            child: child.into(),
+            renders: host_renders.clone(),
+        });
+        let test_window = cx.test_window(host.into());
+        // Serve the demand created by opening the host.
+        test_window.simulate_frame_request(RequestFrameOptions::default());
+        let registered_texture = |cx: &mut TestAppContext| {
+            host.update(cx, |_, window, _| {
+                let child = window
+                    .texture_children
+                    .iter()
+                    .find(|entry| entry.handle == child.into())
+                    .expect("painting attaches the child to the host");
+                child.registered_texture
+            })
+            .unwrap()
+        };
+        let (child_baseline, host_baseline) = (child_renders.get(), host_renders.get());
+        let texture_baseline = registered_texture(cx).expect("host registered the child");
+
+        // An idle host does not redraw an idle child.
+        test_window.simulate_frame_request(RequestFrameOptions::default());
+        assert_eq!(
+            (child_renders.get(), host_renders.get()),
+            (child_baseline, host_baseline)
+        );
+        assert_eq!(registered_texture(cx), Some(texture_baseline));
+
+        // Notifying a view inside the child wakes the host. On the host's
+        // next frame the child is drawn once into the same texture, and the
+        // host redraws to present it.
+        let wake_baseline = test_window.frame_wake_count();
+        child.update(cx, |_, _, cx| cx.notify()).unwrap();
+        assert!(
+            test_window.frame_wake_count() > wake_baseline,
+            "a dirty texture window must wake its host's frame source"
+        );
+        test_window.simulate_frame_request(RequestFrameOptions::default());
+        assert_eq!(child_renders.get(), child_baseline + 1);
+        assert!(host_renders.get() > host_baseline);
+        assert_eq!(registered_texture(cx), Some(texture_baseline));
+        let (child_baseline, host_baseline) = (child_renders.get(), host_renders.get());
+
+        // Resizing takes effect synchronously, notifies bounds observers on
+        // the next frame, redraws the child exactly once into a new texture,
+        // and makes the host register that texture.
+        let bounds_changes = Rc::new(Cell::new(0));
+        let _bounds_subscription = child
+            .update(cx, |_, window, cx| {
+                let bounds_changes = bounds_changes.clone();
+                cx.observe_window_bounds(window, move |_, _, _| {
+                    bounds_changes.set(bounds_changes.get() + 1)
+                })
+            })
+            .unwrap();
+        child
+            .update(cx, |_, window, _| {
+                window.resize(size(px(48.), px(40.)));
+                assert_eq!(window.viewport_size(), size(px(48.), px(40.)));
+            })
+            .unwrap();
+        test_window.simulate_frame_request(RequestFrameOptions::default());
+        assert_eq!(child_renders.get(), child_baseline + 1);
+        assert!(host_renders.get() > host_baseline);
+        assert_eq!(bounds_changes.get(), 1);
+        let resized_texture = registered_texture(cx).expect("host registered the child");
+        assert_ne!(resized_texture, texture_baseline);
+
+        // Activation is explicit, since no compositor will ever report it.
+        let activations = Rc::new(Cell::new(0));
+        let _activation_subscription = child
+            .update(cx, |_, window, cx| {
+                let activations = activations.clone();
+                cx.observe_window_activation(window, move |_, _, _| {
+                    activations.set(activations.get() + 1)
+                })
+            })
+            .unwrap();
+        // Hosts drive activation through an untyped handle: a typed
+        // `WindowHandle::update` leases the root view, which the activation
+        // observers registered on it would then try to update.
+        let child_handle: AnyWindowHandle = child.into();
+        child_handle
+            .update(cx, |_, window, cx| {
+                assert!(!window.is_window_active());
+                window.set_texture_active(true, cx);
+                assert!(window.is_window_active());
+            })
+            .unwrap();
+        assert_eq!(activations.get(), 1);
+
+        // Closing the child detaches it from the host.
+        child_handle
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        test_window.simulate_frame_request(RequestFrameOptions::default());
+        host.update(cx, |_, window, _| {
+            assert!(window.texture_children.is_empty())
+        })
+        .unwrap();
     }
 
     struct EmptyView;
