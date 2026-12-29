@@ -561,7 +561,6 @@ fn is_opaque_rectangle(quad: Quad) -> bool {
 
 struct QuadVarying {
     @builtin(position) position: vec4<f32>,
-    @location(0) @interpolate(flat) border_color: vec4<f32>,
     @location(1) @interpolate(flat) quad_id: u32,
     // Inter-stage values can't be structs, so `PreparedBackground` is flattened.
     @location(2) @interpolate(flat) background_color0: vec4<f32>,
@@ -584,7 +583,6 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     out.position = to_device_position_impl(clipped.position);
     out.position.z = quad_depth(instance_id);
 
-    out.border_color = hsla_to_rgba(quad.border_color);
     let simple = !is_shaped(quad) && quad.background.tag == 0u;
     out.quad_id = instance_id | select(0u, SIMPLE_PRIMITIVE_FLAG, simple);
     let background = prepare_background(quad.background);
@@ -705,7 +703,10 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
 
     var color = background;
     if (border_sdf < antialias_threshold) {
-        var border_color = input.border_color;
+        // Converted here, not in the vertex stage: on PowerVR GE8320 the driver
+        // fails to build the quads pipeline (Out of Memory) when the border color
+        // is converted in vs_quad and passed through a varying.
+        var border_color = hsla_to_rgba(quad.border_color);
 
         // Dashed border logic when border_style == 1
         if (quad.border_style == 1) {
