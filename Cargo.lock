@@ -2345,6 +2345,7 @@ dependencies = [
  "bytemuck",
  "calloop",
  "calloop-wayland-source",
+ "env_logger",
  "filedescriptor",
  "futures",
  "gpui",

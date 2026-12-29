@@ -131,6 +131,12 @@ xim = { features = [
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dev-dependencies]
 gpui = { path = "../../crates/gpui", default-features = false , package = "gpui", features = ["test-support"] }
+env_logger.workspace = true
+
+[[example]]
+name = "texture_surface"
+path = "examples/texture_surface.rs"
+required-features = ["wayland"]
 
 [package.metadata.cargo-shear]
 ignored = ["scap"]
