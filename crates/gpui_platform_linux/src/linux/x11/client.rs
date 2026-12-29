@@ -371,6 +371,7 @@ impl X11Connection {
         handle: LoopHandle<'static, ()>,
         common: Rc<RefCell<LinuxCommon>>,
         environment: &GraphicalEnvironment,
+        gpu_context: GpuContext,
     ) -> anyhow::Result<Self> {
         let display = environment
             .x11_display
@@ -519,7 +520,7 @@ impl X11Connection {
                 last_location: Point::new(px(0.0), px(0.0)),
                 current_count: 0,
                 pinch_scale: 1.0,
-                gpu_context: Rc::new(RefCell::new(None)),
+                gpu_context,
                 compositor_gpu,
                 scale_factor,
 

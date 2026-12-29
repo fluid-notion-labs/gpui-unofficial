@@ -295,6 +295,9 @@ pub(crate) struct LinuxPlatform {
     loop_handle: LoopHandle<'static, ()>,
     connection: RefCell<DisplayConnection>,
     allowed_modes: WindowingModes,
+    /// Shared wgpu context for the windowed connections' renderers.
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    gpu_context: gpui_renderer_wgpu::GpuContext,
     /// The mode to start in, applied when `run` starts. Windowed in the process's own
     /// environment when unset.
     initial_windowing: RefCell<Option<WindowingRequest>>,
@@ -340,11 +343,28 @@ impl LinuxPlatform {
             loop_handle,
             connection: RefCell::new(DisplayConnection::Headless(HeadlessConnection::new())),
             allowed_modes,
+            #[cfg(any(feature = "wayland", feature = "x11"))]
+            gpu_context: Rc::new(RefCell::new(None)),
             initial_windowing: RefCell::new(None),
             startup_environment: RefCell::new(Some(startup)),
             pending_mode: RefCell::new(None),
             transition_waiter: RefCell::new(None),
         }
+    }
+
+    /// Creates the platform with a shared wgpu context handle for its renderers.
+    ///
+    /// The handle may be empty (the first window's renderer fills it) or prefilled by the
+    /// caller; either way the embedder holds the same handle and can create textures on the
+    /// shared device.
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    pub(crate) fn new_with_gpu(
+        allowed_modes: WindowingModes,
+        gpu_context: gpui_renderer_wgpu::GpuContext,
+    ) -> Self {
+        let mut platform = Self::new(allowed_modes);
+        platform.gpu_context = gpu_context;
+        platform
     }
 
     /// Connects in the initial mode, before the app finishes launching.
@@ -425,6 +445,7 @@ impl LinuxPlatform {
                         environment,
                         startup.wayland_socket,
                         activation_token,
+                        self.gpu_context.clone(),
                     )?,
                 ))
             }
@@ -433,6 +454,7 @@ impl LinuxPlatform {
                 loop_handle,
                 common,
                 environment,
+                self.gpu_context.clone(),
             )?)),
         }
     }

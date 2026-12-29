@@ -981,6 +981,7 @@ impl WaylandConnection {
         environment: &GraphicalEnvironment,
         inherited_socket: Option<UnixStream>,
         activation_token: Option<String>,
+        gpu_context: GpuContext,
     ) -> anyhow::Result<Self> {
         let stream = match inherited_socket {
             Some(stream) => stream,
@@ -1035,7 +1036,6 @@ impl WaylandConnection {
         })?;
 
         let compositor_gpu = detect_compositor_gpu();
-        let gpu_context = Rc::new(RefCell::new(None));
 
         let (frame_ping, frame_ping_source) =
             calloop::ping::make_ping().context("failed to create Wayland frame ping")?;

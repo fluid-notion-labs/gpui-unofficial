@@ -52,3 +52,20 @@ pub fn current_platform(headless: bool) -> Rc<dyn gpui::Platform> {
 pub fn linux_platform(allowed_modes: WindowingModes) -> Rc<dyn gpui::Platform> {
     Rc::new(LinuxPlatform::new(allowed_modes))
 }
+
+/// Returns a platform that shares the given wgpu resources with its renderer.
+///
+/// Takes a [`gpui_renderer_wgpu::GpuContext`] handle: it may be empty (the first
+/// window's renderer then fills it, with an instance bound to the platform's own
+/// display connection — required, since surfaces must be created from the same
+/// connection their window belongs to) or prefilled by the caller. Either way the
+/// embedder holds the same handle and can create textures on the shared device.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub fn current_platform_with_gpu(
+    gpu_context: gpui_renderer_wgpu::GpuContext,
+) -> Rc<dyn gpui::Platform> {
+    Rc::new(LinuxPlatform::new_with_gpu(
+        WindowingModes::all(),
+        gpu_context,
+    ))
+}
